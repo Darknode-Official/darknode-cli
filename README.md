@@ -130,6 +130,13 @@ a target you have proven you own: `darknode verify <domain>` shows a DNS TXT rec
 a `/.well-known/darknode-verify.txt` file to publish, then checks for it. Prefer the
 local `ollama` engine for sensitive code. Credentials are never stored in source.
 
+Darknode is for defending systems you own or are authorized to protect. It refuses to
+point its own scanners at targets you have not proven you own, and records every scan it
+runs or refuses in `~/.darknode/scan-log.jsonl` (`darknode scanlog`). It cannot stop you
+running other programs, scripts, aliases or AI agents on your own computer, and you remain
+responsible for those. Single header requests and certificate checks are ordinary web
+traffic and are not gated. See [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
+
 Users bring their own AI API keys. No AI runs on Darknode servers.
 
 ## License

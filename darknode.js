@@ -157,11 +157,11 @@ function printRefusal(refused) {
   if (steps) console.error("\n" + steps.split("\n").map((l) => "  " + l).join("\n") + "\n\n  then run: " + bold("darknode verify " + refused.howTo.domain));
   else console.error("  " + gray("prove a domain with: ") + "darknode verify <domain>" + gray("   (this machine and its own VMs/containers need no proof)"));
 }
-async function scan(host, ports, timeout = 900, conc = 250) {
+async function scan(host, ports, entry, timeout = 900, conc = 250) { // entry: menu / cli, for the scan log
   const clearLine = () => { if (process.stdout.isTTY) { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); } };
   let headed = false;
   const head = () => { if (!headed) { headed = true; console.log("  " + gray(`PORT   SERVICE     BANNER`)); } };
-  const open = await Scanners.tcpScan(host, ports, { timeout, conc,
+  const open = await Scanners.tcpScan(host, ports, { timeout, conc, entry: entry || "cli",
     onOpen: (port, banner) => { head(); clearLine(); console.log("  " + green(String(port).padEnd(7)) + (SERVICES[port] || "").padEnd(12) + gray(banner.slice(0, 60))); },
     onProgress: (done, total, n) => { head(); if (process.stdout.isTTY) { clearLine(); process.stdout.write("  " + gray(`scanned ${done}/${total} · ${n} open`)); } } });
   if (open.refused) { printRefusal(open.refused); return open; }
@@ -199,8 +199,9 @@ async function whois(query) {
 const SEC = [["strict-transport-security", "HSTS"], ["content-security-policy", "CSP"], ["x-frame-options", "X-Frame-Options"], ["x-content-type-options", "X-Content-Type-Options"], ["referrer-policy", "Referrer-Policy"], ["permissions-policy", "Permissions-Policy"]];
 async function headers(url) {
   if (!/^https?:\/\//.test(url)) url = "https://" + url;
-  // engagement mode: a redirect could leave scope, so never follow one
-  const r = await fetch(url, { redirect: process.env.DARKNODE_ENGAGEMENT ? "manual" : "follow" }).catch((e) => ({ __err: e.message }));
+  // exactly one request, never a redirect chain: a single header request is ordinary web traffic,
+  // which is why headers (like cert) needs no proof of ownership (test/scan-log.test.js holds it to one)
+  const r = await fetch(url, { redirect: "manual" }).catch((e) => ({ __err: e.message }));
   if (r.__err) return { err: r.__err };
   const h = {}; r.headers.forEach((v, k) => (h[k] = v));
   return { status: r.status, server: h.server || "?", h };
@@ -235,12 +236,12 @@ async function subs(domain) {
 
 // ---------- content fuzzer ----------
 const COMMON_PATHS = ["admin", "administrator", "login", "logout", "register", "dashboard", "api", "api/v1", "v1", "v2", ".git", ".git/config", ".env", "config", "config.php", "wp-admin", "wp-login.php", "wp-content", "phpmyadmin", "robots.txt", "sitemap.xml", "backup", "backups", "backup.zip", "db", "database", "dump.sql", "test", "dev", "staging", "uploads", "images", "assets", "js", "css", "includes", "tmp", "old", ".htaccess", ".htpasswd", "server-status", "status", "health", "healthz", "metrics", "actuator", "actuator/health", "swagger", "swagger-ui", "api-docs", "graphql", "console", "debug", "info.php", "phpinfo.php", "README.md", "CHANGELOG.md", "LICENSE", ".DS_Store", "web.config", "crossdomain.xml", ".well-known/security.txt", "users", "user", "account", "profile", "settings", "private", "secret", "internal", "portal", "cpanel", "webmail", "mail", "ftp", "git", "svn", ".svn", "vendor", "composer.json", "package.json", "Dockerfile", "docker-compose.yml", ".gitignore", "error_log", "logs", "log"];
-async function fuzz(base, wlFile) {
+async function fuzz(base, wlFile, entry) {
   if (!base) { console.log("  " + red("usage: fuzz <url> [wordlist-file]")); return; }
   let words = COMMON_PATHS;
   if (wlFile) { try { words = require("fs").readFileSync(wlFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean); } catch (_) { console.log("  " + red("can't read " + wlFile)); return; } }
   const color = (s) => s < 300 ? green : s < 400 ? cyan : (s === 401 || s === 403) ? yellow : gray;
-  const r = await Scanners.fuzzPaths(base, words, { onHit: (h) => { console.log("  " + color(h.status)(String(h.status)) + "  " + h.path + gray(h.loc ? "  -> " + h.loc : (h.len ? "  " + h.len + "b" : ""))); } });
+  const r = await Scanners.fuzzPaths(base, words, { entry: entry || "cli", onHit: (h) => { console.log("  " + color(h.status)(String(h.status)) + "  " + h.path + gray(h.loc ? "  -> " + h.loc : (h.len ? "  " + h.len + "b" : ""))); } });
   if (r.refused) { printRefusal(r.refused); return; }
   console.log("  " + ok(r.found.length + " path" + (r.found.length === 1 ? "" : "s") + " found on " + r.base + gray("  (" + words.length + " paths tried)")));
 }
@@ -373,7 +374,7 @@ async function menuScan() {
   if (!host) return;
   const spec = await ask("ports [top / 1-1024 / 80,443]:") || "top";
   console.log("");
-  await scan(host, parsePorts(spec));
+  await scan(host, parsePorts(spec), "menu");
 }
 async function menuDns() {
   h1("DNS lookup");
@@ -584,7 +585,7 @@ function labUp(target, opts) {
   console.log("    1. Download the official image:  " + cyan(t.url));
   console.log("    2. VirtualBox → Import, then set the VM's network to " + bold("Host-only Adapter") + gray("  (NOT NAT/Bridged — keeps it off the internet)"));
   console.log("    3. Take a snapshot named " + bold("clean") + gray("  so you can revert after each session"));
-  console.log("    4. Boot it; default login " + bold("msfadmin / msfadmin") + gray("  — attack its host-only IP from your machine"));
+  console.log("    4. Boot it; default login " + bold("msfadmin / msfadmin") + gray("  — check it from your machine over the host-only network"));
   console.log("  " + gray("Never bridge this VM to a real network."));
 }
 
@@ -636,7 +637,7 @@ async function mainMenu() {
     ["5", "TLS certificate", menuCert],
     ["6", "Subdomains (crt.sh)", menuSubs],
     ["v", "CVE search (NVD)", async () => { h1("CVE search"); const q = await ask("keyword / CVE-id:"); console.log(""); await cveSearch(q); }],
-    ["f", "Content fuzzer", async () => { h1("Content fuzzer"); const u = await ask("url:"); console.log(""); await fuzz(u); }],
+    ["f", "Content fuzzer", async () => { h1("Content fuzzer"); const u = await ask("url:"); console.log(""); await fuzz(u, undefined, "menu"); }],
     ["8", "Encode / decode / hash", menuEncode],
     ["l", "Practice targets", async () => labList()],
     ["x", "Password generator", async () => { const n = await ask("length (blank = 20):"); h1("Generated password"); console.log("  " + bold(genPass(n))); }],
@@ -827,14 +828,25 @@ async function cli(args) {
   const eng = process.env.DARKNODE_ENGAGEMENT, [cmd, ...rest] = args;
   if (cmd === "authz") { process.exitCode = await require("./lib/governance/authz-cli").authzCommand(rest); return; }
   if (cmd === "verify") { process.exitCode = await require("./lib/governance/verify-cli").verifyCommand(rest, { red, green, yellow, cyan, gray, bold }); return; } // gathers proof; usable in engagement mode too
+  if (cmd === "scanlog") { // the scan log (lib/governance/scan-log.js): every scan Darknode ran or refused; reads only
+    const SLr = require("./lib/governance/scan-log"), n = Math.min(5000, Math.max(1, parseInt(rest[0], 10) || 20)), list = SLr.read(n);
+    console.log(gray("  " + SLr.file() + (list.length ? "  (newest " + list.length + ")" : "")));
+    if (!list.length) console.log("  no scans recorded yet");
+    for (const r of list) console.log("  " + sanitizeTerm(SLr.format(r)));
+    return;
+  }
   const DG = require("./lib/governance/default-guard");
+  const SL = require("./lib/governance/scan-log");
   if (DG.ACTIVE.has(cmd)) {
     const g = await DG.guardArgs(cmd, rest, { stdinPiped: stdinIsPipeOrFile() }); // every target in argv, not only the first
     if (!g.allow) {
+      SL.record({ kind: cmd, target: g.target != null ? g.target : DG.targetsOf(rest, cmd)[0], decision: "refused", reason: g.reason, entry: "cli" }); // the scan log: every refusal
       // in engagement mode the refusal goes on the engagement's audit trail too
       if (eng) require("./lib/governance/engagement-gate").auditOwnership(eng, { event: "ownership_refused", tool: cmd, argv: rest, target: g.target || null, reason: g.reason });
       refuseActive(g); process.exitCode = 2; return;
     }
+    // the scan log: scan and fuzz log themselves in scanners.js (so does nmap's fallback to scan)
+    if (cmd === "subrecon" || ((cmd === "nmap" || cmd === "nuclei") && hasBin(cmd))) for (const c of g.checked || []) SL.record({ kind: cmd, target: c.target, decision: "allowed", scope: c.scope, domain: c.domain, entry: "cli" });
   }
   if (!eng) return cliRun(args);
   const G = require("./lib/governance/engagement-gate");
@@ -847,22 +859,25 @@ async function cli(args) {
     if (Object.prototype.hasOwnProperty.call(CMD_MAP, cmd) || G.OFFLINE_COMMANDS.has(cmd)) return cliRun(args);   // offline helpers: no target is touched
     const d = G.authorize({ engagement: eng, tool: cmd || "", argv: rest });   // unknown command: audited deny
     throw new G.GateDenied(d.allow ? { code: "GATE_ERROR", reason: "unexpected allow for ungated command" } : d);
-  } catch (e) { if (e instanceof G.GateDenied) return deny(e); throw e; }
+  } catch (e) {
+    if (e instanceof G.GateDenied) { if (DG.ACTIVE.has(cmd)) SL.record({ kind: cmd, target: DG.targetsOf(rest, cmd)[0], decision: "refused", reason: "engagement gate: " + e.message, entry: "cli" }); return deny(e); }
+    throw e;
+  }
 }
 async function cliRun(args, gate) {
   const [cmd, ...rest] = args; // active commands were checked for proof of ownership in cli()
   if (Object.prototype.hasOwnProperty.call(CMD_MAP, cmd)) { console.log(CMD_MAP[cmd].run({ rest, c: { red, green, yellow, cyan, gray, bold } })); }
-  else if (cmd === "scan") { const host = rest[0]; if (!host) return usage(); await scan(host, parsePorts(rest[1])); }
+  else if (cmd === "scan") { const host = rest[0]; if (!host) return usage(); await scan(host, parsePorts(rest[1]), "cli"); }
   else if (cmd === "dns") { const recs = await dnsLookup(rest[0] || ""); recs.forEach(([k, v]) => console.log(k.padEnd(6) + sanitizeTerm(String(v)))); }
   else if (cmd === "whois") { console.log(sanitizeTerm(await whois(rest[0] || ""), true)); }
   else if (cmd === "headers") { const r = await headers(rest[0] || ""); if (r.err) { console.log(r.err); return; } console.log(r.status + " server:" + sanitizeTerm(String(r.server))); SEC.forEach(([k, label]) => console.log((r.h[k] !== undefined ? "[+] " : "[-] ") + label)); }
   else if (cmd === "cert") { const c = await certInspect(rest[0] || ""); if (!c.ok) { console.log(c.error); return; } console.log("Protocol " + c.protocol + " " + c.cipher); console.log("Subject  " + c.subject); console.log("Issuer   " + c.issuer); console.log("Valid    " + c.valid_from + " -> " + c.valid_to + (c.daysLeft != null ? " (" + c.daysLeft + "d left)" : "")); console.log("SAN      " + c.san); console.log("SHA-256  " + c.fp); }
   else if (cmd === "subs") { const r = await subs(rest[0] || ""); if (r.err) { console.log(r.err); return; } r.forEach((s) => console.log(sanitizeTerm(String(s)))); }
-  else if (cmd === "nmap") { const host = rest[0]; if (!host) return usage(); if (hasBin("nmap")) await runTool("nmap", rest.length > 1 ? rest : ["-T4", "-F", host]); else { console.log(yellow("nmap not installed — using Darknode's native scanner instead.")); await scan(host, parsePorts(rest[1])); } }
+  else if (cmd === "nmap") { const host = rest[0]; if (!host) return usage(); if (hasBin("nmap")) await runTool("nmap", rest.length > 1 ? rest : ["-T4", "-F", host]); else { console.log(yellow("nmap not installed — using Darknode's native scanner instead.")); await scan(host, parsePorts(rest[1]), "cli"); } }
   else if (cmd === "nuclei") { const t = rest[0]; if (!t) return usage(); if (!hasBin("nuclei")) { console.log(red("nuclei not installed — get it: https://github.com/projectdiscovery/nuclei  (go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)")); return; } await runTool("nuclei", ["-u", t, ...rest.slice(1)]); }
   else if (cmd === "subrecon") { if (!rest[0]) return usage(); await subrecon(rest[0], ownedFilter(gate && gate.filter, process.env.DARKNODE_ENGAGEMENT)); }
   else if (cmd === "cve") await cveSearch(rest.join(" "));
-  else if (cmd === "fuzz") await fuzz(rest[0], rest[1]);
+  else if (cmd === "fuzz") await fuzz(rest[0], rest[1], "cli");
   else if (cmd === "git") {
     const sub = rest[0];
     if (sub === "clone") await gitClone(rest[1] || "");
@@ -1751,7 +1766,7 @@ async function aiCoder(argv) {
           }
         }
         else if (name === "run_command") {
-          const _sg = await ScanGuard.checkCommand(a.command);
+          const _sg = await ScanGuard.checkCommand(a.command, { entry: "run_command" });
           if (!_sg.allow) { result = ScanGuard.describe(_sg); console.log("  " + red("refused ") + _sg.reason); }
           else if (!(await approve("run: " + a.command))) { result = "denied"; console.log("  " + red("denied ") + a.command); }
           else { console.log("  " + mag("$ ") + a.command.slice(0, 100)); const r = await coderShell(a.command, cwd); result = (r.code ? "exit " + r.code + "\n" : "") + (r.output || "(no output)"); if (r.output && !printMode) console.log(r.output.split("\n").slice(0, 8).map((l) => "    " + gray(l)).join("\n") + (r.output.split("\n").length > 8 ? "\n    " + gray("... +" + (r.output.split("\n").length - 8) + " more lines") : "")); }
@@ -2561,7 +2576,7 @@ async function ollamaExec(model, task, ctx, cwd, signal) {
     let _pblk = null;
     if (_pa) { let pc = policyCheck(policy, _pa); if (pc.allow && _pa.from) pc = policyCheck(policy, { type: "move", path: _pa.from, cwd }); if (!pc.allow) _pblk = pc.reason; }
     if (!_pblk && isExecTool(name) && name !== "run_command") { const dg = classifyDanger(execCommand(name, a) || ""); if (dg.level === "block") _pblk = dg.why; }
-    if (!_pblk && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || ""); if (!_sg.allow) _pblk = ScanGuard.describe(_sg); } // scanners need proof of ownership // run_command is checked in its branch below; bisect/shrink/verify run a command too
+    if (!_pblk && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || "", { entry: name === "run_command" ? "run_command" : "agent:" + name }); if (!_sg.allow) _pblk = ScanGuard.describe(_sg); } // scanners need proof of ownership // run_command is checked in its branch below; bisect/shrink/verify run a command too
     if (!_pblk && name === "write_file" && policy.blockSecrets) { const _sec = scanSecrets(a && a.content == null ? "" : a.content); if (_sec.length) _pblk = "file contains " + _sec.join(", ") + " (policy.blockSecrets)"; }
     if (_pblk) { result = "blocked: policy — " + _pblk; console.log("    " + red("blocked: ") + _pblk); if (policy.audit) try { auditLog(cwd, { engine: "ollama", tool: name, path: _pa.path, cmd: _pa.command, status: "blocked", reason: _pblk }); } catch (_) {} }
     else try {
@@ -2961,7 +2976,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // mode, where what you run with ! becomes something the agent can act on.
     let bangLog = [];
     // a scanner typed after ! needs proof of ownership like any other run
-    const runBang = (c) => { ScanGuard.checkCommand(c).then((sg) => { if (sg.allow) return runBangNow(c); transcript.push({ role: "system", text: "$ " + c + "\n" + ScanGuard.describe(sg) }); scroll = 0; render(); }, () => { transcript.push({ role: "system", text: "$ " + c + "\nrefused: the scanner check failed" }); render(); }); };
+    const runBang = (c) => { ScanGuard.checkCommand(c, { entry: "!" }).then((sg) => { if (sg.allow) return runBangNow(c); transcript.push({ role: "system", text: "$ " + c + "\n" + ScanGuard.describe(sg) }); scroll = 0; render(); }, () => { transcript.push({ role: "system", text: "$ " + c + "\nrefused: the scanner check failed" }); render(); }); };
     const runBangNow = (c) => { const dg = classifyDanger(c); if (dg.level !== "ok" && guard !== "off") transcript.push({ role: "system", text: "Darknode: this looks destructive (" + dg.why + ") — running it because you typed it directly" }); const blk = { role: "system", text: "$ " + c + "\nrunning…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const lt = Tail.createTail(); coderShell(c, cwd, { ctl, onData: (d) => { Tail.pushTail(lt, d); blk.text = "$ " + c + "\n" + (Tail.tailLines(lt, 6).join("\n") || "running…"); renderSoon(); } }).then((r) => { const o = (r.output || "").replace(/[ \t\r\n]+$/, "").split("\n").map((l) => { l = l.replace(/\r+$/, ""); const k = l.lastIndexOf("\r"); return k >= 0 ? l.slice(k + 1) : l; }).join("\n"); /* a \r progress bar keeps its last frame */ blk.text = "$ " + c + "\n" + (o || "(no output)") + (r.code ? "\n[exit " + r.code + "]" : ""); bangLog.push({ cmd: c, output: o.length > 2000 ? o.slice(0, 2000) + "\n…[truncated]" : o, code: r.code }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }).catch((e) => { const msg = "error: " + (e && e.message || e); blk.text = "$ " + c + "\n" + msg; bangLog.push({ cmd: c, output: msg, code: 1 }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }); };
     // #note appends a durable memory to .nexus/NEXUS.md
     const addMemory = (line) => { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"); let c = ""; try { c = fs.readFileSync(md, "utf8"); } catch (_) {} fs.writeFileSync(md, addNote(c, line)); /* into the ## Notes section, wherever it sits */ transcript.push({ role: "system", text: "remembered → .nexus/NEXUS.md: " + line }); } catch (e) { transcript.push({ role: "system", text: "could not save note: " + e.message }); } };
@@ -4210,7 +4225,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         return {};
       };
       const decide = async (tc) => {
-        if (tc.kind === "execute" && Acp.commandOf(tc)) { const _sg = await ScanGuard.checkCommand(Acp.commandOf(tc)); if (!_sg.allow) { settle(cardOf(tc), false, _sg.reason); transcript.push({ role: "system", text: "refused: " + _sg.reason }); renderSoon(); return "reject"; } } // scanners need proof of ownership
+        if (tc.kind === "execute" && Acp.commandOf(tc)) { const _sg = await ScanGuard.checkCommand(Acp.commandOf(tc), { entry: "acp" }); if (!_sg.allow) { settle(cardOf(tc), false, _sg.reason); transcript.push({ role: "system", text: "refused: " + _sg.reason }); renderSoon(); return "reject"; } } // scanners need proof of ownership
         const pol = Acp.policyFor(mode, tc, check), c = cardOf(tc);
         if (pol.decision === "reject") { settle(c, false, pol.why); if (!/^plan mode/.test(pol.why || "")) transcript.push({ role: "system", text: pol.why }); renderSoon(); return "reject"; }
         if (pol.decision === "ask") {
@@ -4738,7 +4753,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               try { for (const k of ["path", "file", "to", "dest", "destination", "from", "src", "source"]) if (a[k] != null && a[k] !== "") { const real = Jail.assertInJail(a[k], cwd); a[k] = path.relative(Jail.canonical(path.resolve(cwd)), real) || "."; } }
               catch (e) { result = { error: e.message }; blocked = true; card.status = "err"; }
             }
-            if (!blocked && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || ""); if (!_sg.allow) { result = { error: ScanGuard.describe(_sg) }; blocked = true; card.status = "err"; transcript.push({ role: "system", text: "refused " + name + ": " + _sg.reason }); } } // scanners need proof of ownership, in every mode
+            if (!blocked && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || "", { entry: name === "run_command" ? "run_command" : "agent:" + name }); if (!_sg.allow) { result = { error: ScanGuard.describe(_sg) }; blocked = true; card.status = "err"; transcript.push({ role: "system", text: "refused " + name + ": " + _sg.reason }); } } // scanners need proof of ownership, in every mode
             if (!blocked && mode === 2 && isPlanBlocked(name) && !(name === "replace_in_files" && (a.dry_run === true || a.preview === true))) { result = { error: "plan mode is on — file/system changes are blocked. Describe the plan instead, then switch mode with shift+tab to execute." }; blocked = true; card.status = "err"; }
             const _perm = permDecision(perms, name, a); // permission allowlist (/permissions)
             if (!blocked && _perm === "deny") { result = { error: "denied by a permission rule (/permissions) — the operator disallowed this. They can /allow it or run it directly." }; blocked = true; card.status = "err"; transcript.push({ role: "system", text: "permission rule denied " + name + (a.command ? " (" + oneline(a.command, 40) + ")" : a.path ? " (" + a.path + ")" : "") }); }
@@ -4965,7 +4980,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }).catch(() => { regs.forEach((rg) => { if (rg.status === "run") finishAgent(rg, "fail", "(failed)"); }); activeAgents = 0; busy = false; ctl = null; render(); });
     };
     // quick TCP connect scan (lib/toolkit/scanners.js: checks proof of ownership before any connection)
-    const quickScan = (host, ports) => Scanners.quickScan(host, ports);
+    const quickScan = (host, ports) => Scanners.quickScan(host, ports, { entry: "/scan" });
     // /race — run the SAME prompt on multiple engines at once and show every answer (cloud vs local)
     const raceEngines = (prompt) => {
       const avail = []; for (const e of ENGINE_ORDER) { if (e === "ollama" || engineAvail(e)) avail.push(e); } // race across every installed engine + local
@@ -5172,7 +5187,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       })();
     };
     // /watch <cmd> — run a command; if it fails, have the engine fix the code and re-run, up to 5 tries
-    const watchFix = (command) => { ScanGuard.checkCommand(command).then((sg) => { if (sg.allow) return watchFixNow(command); transcript.push({ role: "system", text: "/watch " + command + "\n" + ScanGuard.describe(sg) }); render(); }, () => {}); }; // scanners need proof of ownership
+    const watchFix = (command) => { ScanGuard.checkCommand(command, { entry: "/watch" }).then((sg) => { if (sg.allow) return watchFixNow(command); transcript.push({ role: "system", text: "/watch " + command + "\n" + ScanGuard.describe(sg) }); render(); }, () => {}); }; // scanners need proof of ownership
     const watchFixNow = (command) => {
       transcript.push({ role: "user", text: "/watch  " + command });
       const block = { role: "nexus", items: [] }; transcript.push(block);
@@ -7248,7 +7263,9 @@ ${renderCommands(COMMAND_GROUPS, { color: cyan, cheats: Object.keys(CHEATS).join
     ${gray("$")} darknode scan 127.0.0.1 top               ${gray("# port scan this machine")}
     ${gray("$")} darknode verify example.com               ${gray("# prove you own a domain")}
 
-  ${gray("Active scans (scan, nmap, nuclei, fuzz, subrecon) run only on this machine or targets you prove you own.")}
+  ${gray("For defending systems you own or are authorized to protect. Active scans (scan, nmap, nuclei, fuzz,")}
+  ${gray("subrecon) run only on this machine or targets you prove you own, and every scan is logged (darknode scanlog).")}
+  ${gray("Darknode cannot stop other programs, scripts or AI agents you run yourself; you are responsible for those.")}
 `, process.stdout.columns || 80)); // wrapped to the terminal: a long row hard-wrapped mid-word into column 0
 }
 

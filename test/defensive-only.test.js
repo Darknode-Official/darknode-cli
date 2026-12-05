@@ -231,8 +231,8 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     const src = fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8");
     const checks = (src.match(/ScanGuard\.checkCommand\(/g) || []).length;
     ok("the guard is wired into run_command, both agent loops, ACP, ! and /watch (" + checks + " call sites)",
-      checks >= 6 && /const runBang = \(c\) => \{ ScanGuard\.checkCommand\(c\)/.test(src) && /const watchFix = \(command\) => \{ ScanGuard\.checkCommand\(command\)/.test(src)
-      && /tc\.kind === "execute" && Acp\.commandOf\(tc\)\) \{ const _sg = await ScanGuard\.checkCommand/.test(src) && /ScanGuard\.checkCommand\(a\.command\)/.test(src));
+      checks >= 6 && /const runBang = \(c\) => \{ ScanGuard\.checkCommand\(c[,)]/.test(src) && /const watchFix = \(command\) => \{ ScanGuard\.checkCommand\(command[,)]/.test(src)
+      && /tc\.kind === "execute" && Acp\.commandOf\(tc\)\) \{ const _sg = await ScanGuard\.checkCommand/.test(src) && /ScanGuard\.checkCommand\(a\.command[,)]/.test(src));
   }
 
   group("the whole package: no attack tools or offensive commands");

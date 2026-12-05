@@ -176,6 +176,16 @@ piped stdin or no target for nuclei) are refused. There is no flag that skips it
 `darknode.js`, before engagement mode, so it fails the command with exit 2 before
 any network touch; engagement mode's signed gate (§4b) is an extra layer on top, and
 in engagement mode each ownership refusal is written to the engagement audit log.
+**Scan log** (`lib/governance/scan-log.js`): every scan Darknode runs or refuses is one
+JSON line in `~/.darknode/scan-log.jsonl` (`$DARKNODE_HOME`; mode 600; capped at about
+1 MB, newest lines kept): `{ time, kind, target, decision, scope?/domain? | reason?, entry }`.
+Written by `scanners.js` (scan, quickscan, fuzz), `shell-scan-guard.js` (`shell:<program>`
+from run_command, agent tools, ACP, `!`, `/watch`) and `cli()` (nmap, nuclei, subrecon).
+Only targets are logged, never the command line; a failed write never changes the decision.
+`darknode scanlog [n]` reads it. Limit: the gate keeps Darknode from being the attack tool;
+it cannot stop programs, scripts, aliases or AI agents the user runs outside Darknode.
+`headers` and `cert` stay ungated because each is a single request (`headers` never follows
+a redirect); `test/scan-log.test.js` holds both to one request per call.
 `isLocalTarget()` stays in the same file for SSRF protection in the fetch tools.
 
 ## 5. Tool surface & the pre-exec gate

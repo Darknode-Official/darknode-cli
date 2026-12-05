@@ -1,7 +1,7 @@
 {
   "generatedFrom": "lib/cli/reference.js COMMAND_GROUPS",
   "version": "2.46.3",
-  "commandCount": 90,
+  "commandCount": 91,
   "groups": [
     {
       "title": "AI & Nexus",
@@ -180,6 +180,10 @@
         {
           "usage": "verify <domain> | list | remove <d>",
           "desc": "prove you own a domain (DNS TXT or /.well-known file); scan, nmap, nuclei, fuzz and subrecon need it for anything but this machine"
+        },
+        {
+          "usage": "scanlog [n]",
+          "desc": "the last n scans Darknode ran or refused (default 20), from ~/.darknode/scan-log.jsonl"
         }
       ]
     },

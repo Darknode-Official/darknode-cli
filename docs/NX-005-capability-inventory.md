@@ -34,7 +34,7 @@ Legend: **[E]** exists in the tree today · **[P]** partial · **[G]** gap to bu
 | B3 [G] | *new* | **CI/CD pipeline permissions** (GH Actions `permissions:`, untrusted `pull_request_target`, unpinned actions, secret exposure in logs) | The agent already edits CI (`project-bootstrap.js`); it should review what it writes | TP/FP on a corpus of known-vulnerable workflow files |
 | B4 [P] | `lib/nexus/vuln-scanner.js` | **Network policy / exposure**: security headers, TLS, DNS config (live) | Real network observation drives the next recon step | TP/FP vs. sites with known header/TLS posture |
 
-## C. Authorized testing workflow (strictly under NX-002)
+## C. Checking systems you own (strictly under NX-002)
 
 | # | Source | Capability | Why agentic | Measurement |
 |---|--------|-----------|-------------|-------------|
