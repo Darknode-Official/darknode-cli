@@ -1,19 +1,21 @@
 # Responsible use
 
-Darknode packages security tooling — port scanning, payload/reverse-shell
-generators, recon utilities, and links to offensive tools — into one console.
-That is powerful, and it comes with responsibility.
+Darknode packages defensive security tooling — port scanning of your own hosts,
+recon utilities, auditing and detection helpers — into one console. That is
+powerful, and it comes with responsibility.
 
 ## The one hard rule
 
-**Only use Darknode against systems you own or have explicit, written permission
-to test.** Unauthorized scanning, exploitation, or access is illegal in most
-places and can cause real harm.
+**Only use Darknode against systems you own.** Active scans enforce it: they run
+only against this machine (loopback, its own addresses, its own VMs and containers)
+or a domain you have proven you own with `darknode verify <domain>` (a DNS TXT
+record, which covers subdomains, or a `/.well-known/darknode-verify.txt` file, which
+covers that host). A public IP counts while a verified domain points at it.
+Unauthorized scanning or access is illegal in most places and can cause real harm.
 
 ## Ground rules
 
-- **Authorization first.** A signed scope or written permission before any active
-  testing — scanning, brute-forcing, or exploitation.
+- **Ownership first.** Prove you own a target before any active testing.
 - **Stay in scope.** Touch only the hosts, ports, and applications you were
   authorized to test.
 - **Minimize impact.** Prefer non-destructive techniques. No denial-of-service, no

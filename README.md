@@ -15,7 +15,7 @@ practice labs, governance, and an autonomous AI layer, all from your shell.
         +--> nexus ------> Nexus engine (lib/nexus) ---> Ollama (local) | Claude / API (cloud)
         |                    plan -> act -> observe, cost meter, /undo
         |
-        +--> toolkit ----> external tools: nmap · sqlmap · nuclei · ffuf · httpx ...
+        +--> toolkit ----> external tools: nmap · nuclei · ffuf · httpx ...
         |
         +--> governance -> identity · usage ledger · compliance bundle
         |
@@ -124,9 +124,11 @@ npm test
 
 ## Security
 
-The CLI can run external tools and, via Nexus, edit files and run commands. Use it
-only against systems you're authorized to test, and prefer the local `ollama` engine
-for sensitive code. Credentials are never stored in source.
+The CLI can run external tools and, via Nexus, edit files and run commands. Active
+scans (`scan`, `nmap`, `nuclei`, `fuzz`, `subrecon`) run only against this machine or
+a target you have proven you own: `darknode verify <domain>` shows a DNS TXT record or
+a `/.well-known/darknode-verify.txt` file to publish, then checks for it. Prefer the
+local `ollama` engine for sensitive code. Credentials are never stored in source.
 
 Users bring their own AI API keys. No AI runs on Darknode servers.
 

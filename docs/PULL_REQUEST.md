@@ -21,8 +21,8 @@ starts decomposing the monolith into a tested `lib/` layer.
 
 ```
 npm test                                   # 102 assertions, all green
-node --check darknode-legacy.js lib/*.js test/*.js
-node darknode-legacy.js --version                 # boots
+node --check darknode.js lib/*/*.js test/*.js
+node darknode.js --version                        # boots
 ```
 
 ## Notes
@@ -30,5 +30,5 @@ node darknode-legacy.js --version                 # boots
 - The CI workflow file (`.github/workflows/ci.yml`) is included in the branch but was
   held back from the push because the PAT lacks the `workflow` scope. Add it via the
   Actions UI or push with a `workflow`-scoped token to turn CI on.
-- The terminal UI, engine runners, and command dispatch remain in `darknode-legacy.js` for
+- The terminal UI, engine runners, and command dispatch remain in `darknode.js` for
   now; they're refactored only where verifiable without a live TTY.

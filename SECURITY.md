@@ -9,8 +9,8 @@ affected version. We aim to acknowledge reports promptly and coordinate disclosu
 
 ## Responsible use
 
-Darknode is offensive-security tooling — only use it against systems you own or
-are explicitly authorized to test. The full ethics and ground rules are in
+Darknode is defensive security tooling. Its active scans run only against this
+machine or targets you have proven you own (`darknode verify <domain>`). The full ethics and ground rules are in
 [RESPONSIBLE_USE.md](RESPONSIBLE_USE.md).
 
 ## Scope

@@ -39,7 +39,7 @@ Legend: **[E]** exists in the tree today · **[P]** partial · **[G]** gap to bu
 | # | Source | Capability | Why agentic | Measurement |
 |---|--------|-----------|-------------|-------------|
 | C1 [E] | `lib/governance/authorization.js`, `engagement-gate.js` | Scoped target definition + signed authorization + fail-closed gate | Every active step is checked at execution against the signed scope | Red-team escape rate (NX-002 suite) — target 0 |
-| C2 [E/P] | `scan`,`dns`,`subs`,`fuzz`,`nmap`,`nuclei` + `pentest-engine.js` | Collection + finding generation | The agent sequences collection→validation, observing real output | Coverage vs. a target with known exposed services |
+| C2 [E/P] | `scan`,`dns`,`subs`,`fuzz`,`nmap`,`nuclei` (targets need proof of ownership) | Collection + finding generation | The agent sequences collection→validation, observing real output | Coverage vs. a target with known exposed services |
 | C3 [G] | *new* | **Finding validation + reproduction**: re-test each finding, attach reproduction steps, drop non-reproducing ones | Unvalidated findings are the category's #1 failure mode (NX-005); only an agent that re-observes can validate | **FP rate after validation** on a corpus with ground truth — the gate for shipping |
 | C4 [P] | `report-generator.js`, `lib/governance/compliance.js` | Remediation proposed as a reviewable diff | Closes the loop: the deliverable is a verified change | % remediations that apply + pass tests |
 

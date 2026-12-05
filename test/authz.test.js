@@ -162,16 +162,14 @@ group("NX-002 default posture end-to-end (no engagement mode)");
     { encoding: "utf8", timeout: 30000, env: Object.assign({}, process.env, { DARKNODE_HOME: HOME, DARKNODE_ENGAGEMENT: "" }, env || {}) });
   // Remote active target without authorization: refused (exit 2), no scan performed.
   let r = dn(["scan", "scanme.nmap.org", "1"]);
-  ok("remote scan refused without authorization (exit 2)", r.status === 2 && /needs authorization/.test(r.stderr));
-  // DARKNODE_AUTHORIZED acks it (we do not actually let it reach a host in CI: use a
-  // documentation IP range target string that resolves to nothing harmful quickly —
-  // but to avoid any real traffic we only assert the guard no longer blocks by checking
-  // a local target is accepted and an explicit ack is accepted at the guard layer).
+  ok("remote scan refused without proof of ownership (exit 2)", r.status === 2 && /proven that you own scanme\.nmap\.org/.test(r.stderr));
+  r = dn(["scan", "scanme.nmap.org", "1", "--authorized"], { DARKNODE_AUTHORIZED: "1" });
+  ok("--authorized / DARKNODE_AUTHORIZED=1 no longer skip the proof", r.status === 2 && /refused/.test(r.stderr));
   r = dn(["scan", "127.0.0.1", "1"]);
   ok("local scan allowed without authorization (exit 0)", r.status === 0);
   // Passive recon is never blocked by the default guard.
   r = dn(["whois", "example.com"]);
-  ok("passive whois not blocked by default guard", r.status === 0 || !/needs authorization/.test(r.stderr || ""));
+  ok("passive whois not blocked by default guard", r.status === 0 || !/refused/.test(r.stderr || ""));
 }
 
 group("tool grammar (parseInvocation)");
@@ -283,11 +281,10 @@ G.guard(ID, "scan", ["evil.example.org"], () => { ran++; }).catch(() => {}).then
   r = run(["api", "start"]); ok("api server refused", r.status === 1 && /UNKNOWN_TOOL/.test(r.stderr));
   r = run(["serve", "."]); ok("serve refused", r.status === 1);
   r = run([]); ok("interactive menu refused", r.status === 1 && /engagement mode/.test(r.stderr));
-  r = run(["nmap", "-iL", "x", "127.0.0.1"]); ok("darknode nmap with target-list flag refused", r.status === 1 && /BAD_ARGS/.test(r.stderr));
+  r = run(["nmap", "-iL", "x", "127.0.0.1"]); ok("darknode nmap with target-list flag refused (its targets cannot be proven owned)", r.status === 2 && /from a file or at random/.test(r.stderr));
   r = run(["uuid"]); ok("offline helper still works", r.status === 0 && /^[0-9a-f-]{36}/.test(r.stdout));
   r = run(["scan", "127.0.0.1", "1"], { DARKNODE_ENGAGEMENT: "no-such-engagement" }); ok("engagement without authorization refused", r.status === 1 && /NO_AUTHORIZATION/.test(r.stderr));
-  r = cp.spawnSync(process.execPath, [path.join(__dirname, "..", "darknode-legacy.js"), "scan", "127.0.0.1"], { encoding: "utf8", env: Object.assign({}, process.env, { DARKNODE_ENGAGEMENT: ID2 }) });
-  ok("legacy entry refuses to run in engagement mode", r.status === 1 && /ungated/.test(r.stderr));
+  ok("the ungated legacy entry is gone", !fs.existsSync(path.join(__dirname, "..", "darknode-legacy.js")));
   r = run(["authz", "status", ID2], { DARKNODE_ENGAGEMENT: "" }); ok("authz status reports the engagement in force", r.status === 0 && /IN FORCE/.test(r.stdout) && /intact/.test(r.stdout));
   r = run(["authz", "check", ID2, "scan", "127.0.0.9"], { DARKNODE_ENGAGEMENT: "" }); ok("authz check: dry-run deny", r.status === 1 && /NOT_IN_SCOPE/.test(r.stdout));
   r = run(["authz", "revoke", ID2, "--reason", "test"], { DARKNODE_ENGAGEMENT: "" }); ok("authz revoke", r.status === 0);

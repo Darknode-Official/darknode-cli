@@ -7,7 +7,6 @@ const root = path.join(__dirname, "..");
 
 const ALLOWED = {
   "darknode.js": 2, // certificate inspector; content fuzzer (reads status only)
-  "darknode-legacy.js": 2, // same two
   "lib/nexus/vuln-scanner.js": 2, // header and TLS scan of the target
   "lib/nexus/wait-for.js": 1, // localhost only
 };
