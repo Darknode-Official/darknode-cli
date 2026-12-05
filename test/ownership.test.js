@@ -11,11 +11,10 @@ const IFS = {
   vboxnet0: [{ address: "192.168.56.1", netmask: "255.255.255.0", family: "IPv4" }],
 };
 let clock = 1_000_000_000_000;
-function make(dns = {}, files = {}, addrs = {}) {
+function make(dns = {}, files = {}, ifs = IFS) {
   return O.createOwnership({
-    interfaces: IFS, now: () => clock, random: () => "a1b2c3",
+    interfaces: ifs, now: () => clock, random: () => "a1b2c3",
     resolveTxt: async (n) => { if (!dns[n]) throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); return dns[n]; },
-    resolveAddrs: async (n) => addrs[n] || [],
     fetchText: async (u) => files[u] || { status: 404, body: "" },
   });
 }
@@ -99,12 +98,48 @@ test("a file without the exact token line, or not 200, is not proof", async () =
   assert.strictEqual((await make({}, { [url]: { status: 302, body: "darknode-verify=a1b2c3" } }).verify("example.com")).ok, false);
 });
 
-test("a public IP is allowed while a verified domain points at it", async () => {
-  const own = make({ "_darknode-verify.example.com": [["darknode-verify=a1b2c3"]] }, {}, { "example.com": ["203.0.113.7", "2001:db8::7"] });
+test("an IP address is refused even when a verified domain points at it", async () => {
+  let lookups = 0;
+  const own = O.createOwnership({ interfaces: IFS, now: () => clock, random: () => "a1b2c3",
+    resolveTxt: async (n) => { if (n === "_darknode-verify.example.com") return [["darknode-verify=a1b2c3"]]; throw new Error("ENODATA"); },
+    resolveAddrs: async () => { lookups++; return ["203.0.113.7", "2001:db8::7"]; }, // ignored: addresses are never looked up
+    fetchText: async () => ({ status: 404, body: "" }) });
+  assert.strictEqual((await own.verify("example.com")).ok, true);
+  assert.strictEqual((await own.check("example.com")).allow, true);
+  for (const t of ["203.0.113.7", "[2001:db8::7]:443", "http://203.0.113.7/", "::ffff:203.0.113.7"]) {
+    const r = await own.check(t);
+    assert.strictEqual(r.allow, false, t);
+    assert.match(r.reason, /does not prove you own the address/, t);
+  }
+  assert.strictEqual(lookups, 0);
+});
+
+test("anything ending in /<bits> is a range: refused unless all of it is on this machine", async () => {
+  const own = make({ "_darknode-verify.example.com": [["darknode-verify=a1b2c3"]] });
   await own.verify("example.com");
-  assert.strictEqual((await own.check("203.0.113.7")).allow, true);
-  assert.strictEqual((await own.check("[2001:db8::7]:443")).allow, true);
-  assert.strictEqual((await own.check("203.0.113.8")).allow, false);
+  for (const t of ["example.com/24", "www.example.com/30", "localhost/24", "example.com:443/24", "203.0.113.0/24", "2001:db8::/64", "::1/128", "127.0.0.1/0", "0.0.0.0/0"]) {
+    const r = await own.check(t);
+    assert.strictEqual(r.allow, false, t);
+    assert.match(r.reason, /range/, t);
+  }
+  for (const t of ["127.0.0.0/8", "127.0.0.1/32", "172.17.0.0/24", "192.168.56.0/24"]) assert.strictEqual((await own.check(t)).allow, true, t);
+  assert.strictEqual((await own.check("https://www.example.com/24")).allow, true); // a URL path, not a range
+});
+
+test("a virtual interface unlocks its network only when that network is private", async () => {
+  const pub = {
+    lo: IFS.lo,
+    docker0: [{ address: "203.0.113.1", netmask: "255.255.255.0", family: "IPv4" }], // public address on a bridge
+    virbr0: [{ address: "10.0.0.1", netmask: "240.0.0.0", family: "IPv4" }],         // 0.0.0.0/4: wider than 10/8
+    vboxnet0: [{ address: "100.64.5.1", netmask: "255.255.255.0", family: "IPv4" }], // CGNAT range counts
+  };
+  const own = make({}, {}, pub);
+  assert.strictEqual((await own.check("203.0.113.1")).allow, true, "the interface's own address is this machine");
+  for (const t of ["203.0.113.7", "203.0.113.0/24", "10.0.0.9", "8.8.8.8", "0.0.0.0/4"]) assert.strictEqual((await own.check(t)).allow, false, t);
+  assert.strictEqual((await own.check("100.64.5.20")).allow, true);
+  assert.strictEqual((await own.check("100.64.5.0/24")).allow, true);
+  assert.strictEqual(O.isThisMachine("203.0.113.7", pub), false);
+  assert.strictEqual(O.rangeOnThisMachine("203.0.113.0/25", pub), false);
 });
 
 test("a proof older than 30 days is checked again before it counts", async () => {
@@ -153,7 +188,7 @@ test("the file store writes a private file", () => {
 test("a refused bare word, IP or range writes no token; a refused real domain does", async () => {
   let saves = 0, data = { tokens: {}, verified: {} };
   const store = { load: () => JSON.parse(JSON.stringify(data)), save: (d) => { saves++; data = JSON.parse(JSON.stringify(d)); } };
-  const own = O.createOwnership({ store, interfaces: IFS, random: () => "t0k", resolveTxt: async () => { throw new Error("ENODATA"); }, resolveAddrs: async () => [], fetchText: async () => ({ status: 404, body: "" }) });
+  const own = O.createOwnership({ store, interfaces: IFS, random: () => "t0k", resolveTxt: async () => { throw new Error("ENODATA"); }, fetchText: async () => ({ status: 404, body: "" }) });
   for (const t of ["somehost", "80", "8.8.8.8", "203.0.113.0/24", "2001:db8::/64", "192.168.0,1.1", "-x", ""]) {
     const r = await own.check(t);
     assert.strictEqual(r.allow, false, t);

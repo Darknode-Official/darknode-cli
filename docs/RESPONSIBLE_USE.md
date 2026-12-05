@@ -10,7 +10,9 @@ powerful, and it comes with responsibility.
 only against this machine (loopback, its own addresses, its own VMs and containers)
 or a domain you have proven you own with `darknode verify <domain>` (a DNS TXT
 record, which covers subdomains, or a `/.well-known/darknode-verify.txt` file, which
-covers that host). A public IP counts while a verified domain points at it.
+covers that host). Scan verified domains by name: an IP address that is not this machine
+is refused, even one the domain points at, and a range only runs when all of it is on this
+machine.
 Unauthorized scanning or access is illegal in most places and can cause real harm.
 
 ## Ground rules
