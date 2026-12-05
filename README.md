@@ -1,8 +1,8 @@
 # Darknode CLI
 
 The terminal edition of Darknode — a single command that drives a full security
-toolkit and hosts **Nexus**, the AI coding agent. Recon, exploitation helpers,
-practice labs, governance, and an autonomous AI layer, all from your shell.
+toolkit and hosts **Nexus**, the AI coding agent. Defensive checks of systems you
+own, practice labs, governance, and an autonomous AI layer, all from your shell.
 
 ## Architecture
 

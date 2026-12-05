@@ -109,7 +109,8 @@ The `local` engine (`lib/nexus/ollama.js`, `ollamaChat` `:75`) fans out three wa
 
 Model selection: `pickCoderModel` (`:148`) / `ensureCoderModel` (`:175`) auto-pulls
 `qwen2.5-coder` (`DEFAULT_CODER` `:163`); `ensureDarknodeModel` (`:202`) builds a
-persona from `lib/nexus/darknode.Modelfile`.
+persona from `lib/nexus/darknode.Modelfile` on top of `qwen2.5:7b-instruct`
+(Qwen2.5-7B-Instruct, Apache-2.0; Ollama pulls the weights).
 
 ## 4. Governance & safety
 
@@ -164,8 +165,9 @@ a consolidation opportunity tracked under NX-002.
 (loopback, its own addresses, its own VM/container networks) or covered by a proof
 of ownership from `darknode verify <domain>` (DNS TXT, covering subdomains, or a
 `/.well-known/darknode-verify.txt` file, covering that host; stored in
-`~/.darknode/ownership.json`, re-checked after 30 days). A public IP passes while a
-verified domain points at it. Every bare argument and every flag value that names a
+`~/.darknode/ownership.json`, re-checked after 30 days). An IP address that is not
+this machine is refused, even one a verified domain points at, and anything ending in
+`/<bits>` is a range that runs only when all of it is on this machine. Every bare argument and every flag value that names a
 host (`nmap -D/-S/-sI/--proxies`, `nuclei -u/-proxy`) is a target; an unknown flag is
 taken as a switch, so the word after it is checked too. Target lists, stdin and
 discovery (`nmap -iL/-iR/--resume`, broadcast/target scripts, `nuclei -l/-uncover`, a
@@ -230,9 +232,8 @@ and `report-generator.js` /
 `compliance.js` verifiable artifacts (hash + optional HMAC).
 
 **Reference/knowledge (data + guidance, no live action):** `ctf-helper.js`, `threat-model.js` (STRIDE), and the offline catalogs
-(`methodologies`, `security-kb`, `threat-intel-data`, `exploit-db`, `cve-lookup`,
-`protocols-data`, `ad-attacks`, `cloud-security`, `wireless-iot`,
-`incident-response`, `forensics`, `compliance-data`).
+(`methodologies`, `security-kb`, `threat-intel-data`, `cve-lookup`,
+`cloud-security`, `incident-response`, `forensics`, `compliance-data`).
 
 **Isolation gap (noted, not yet closed):** there is no sandbox/VM for
 `run_command` beyond the `lab` Docker helper (binds containers to `127.0.0.1`,

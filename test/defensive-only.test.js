@@ -20,7 +20,7 @@ const IFS = { lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" 
 const checker = (verified, dns) => O.createOwnership({
   store: O.memoryStore({ tokens: {}, verified: verified || {} }), interfaces: IFS, random: () => "t0k3n",
   resolveTxt: async (n) => { if (dns && dns[n]) return dns[n]; throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); },
-  resolveAddrs: async () => [], fetchText: async () => ({ status: 404, body: "" }),
+  fetchText: async () => ({ status: 404, body: "" }),
 });
 
 const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darknode.js")].concat(args), {
@@ -168,9 +168,142 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("the methodology has no exploitation phases; AD keeps only detection indicators", !M.PENTEST_METHODOLOGY.some((p) => /Exploitation/.test(p.phase)) && M.AD_METHODOLOGY.every((p) => p.techniques.every((t) => !t.command && t.indicators)));
   }
 
+  group("the scanners check ownership themselves (every caller, not only the CLI)");
+  {
+    const net = require("net"), http = require("http"), https = require("https");
+    const Scanners = require("../lib/toolkit/scanners");
+    let conns = 0, reqs = 0;
+    const realConnect = net.Socket.prototype.connect, realHttp = http.request, realHttps = https.request;
+    net.Socket.prototype.connect = function () { conns++; return realConnect.apply(this, arguments); };
+    http.request = function () { reqs++; return realHttp.apply(this, arguments); };
+    https.request = function () { reqs++; return realHttps.apply(this, arguments); };
+    try {
+      const own = checker({ "example.com": { method: "dns", at: Date.now() } });
+      let r = await Scanners.tcpScan("evil.example.org", [22, 80, 443], { ownership: own });
+      ok("tcpScan (darknode scan, the menu scanner) refuses an unverified domain and opens no socket", r.length === 0 && r.refused && /darknode verify|not proven/i.test(r.refused.reason + JSON.stringify(r.refused.howTo || "")) && conns === 0);
+      r = await Scanners.tcpScan("93.184.216.34", [80], { ownership: own });
+      ok("tcpScan refuses an IP even though a verified domain may point at it", r.refused && /IP address that is not this machine/.test(r.refused.reason) && conns === 0);
+      r = await Scanners.tcpScan("example.com/24", [80], { ownership: own });
+      ok("tcpScan refuses a range written on a hostname", r.refused && conns === 0);
+      r = await Scanners.quickScan("8.8.8.8", [53, 443], { ownership: own });
+      ok("quickScan (Nexus /scan) refuses a remote IP and opens no socket", r.length === 0 && r.refused && conns === 0);
+      let f = await Scanners.fuzzPaths("https://evil.example.org", ["admin", ".git/HEAD"], { ownership: own });
+      ok("fuzzPaths (darknode fuzz, the menu fuzzer) refuses an unverified site and sends no request", f.found.length === 0 && f.refused && reqs === 0);
+      f = await Scanners.fuzzPaths("10.0.0.0/8", ["admin"], { ownership: own });
+      ok("fuzzPaths refuses a bare range", f.refused && reqs === 0);
+      r = await Scanners.tcpScan("evil.example.org", [80]);
+      ok("with no checker passed, the default proof store is used and still refuses", r.refused && conns === 0);
+      r = await Scanners.tcpScan("127.0.0.1", [1], { ownership: own, timeout: 300 });
+      ok("this machine is allowed and is actually probed", !r.refused && conns === 1);
+    } finally {
+      net.Socket.prototype.connect = realConnect; http.request = realHttp; https.request = realHttps;
+    }
+    const src = fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8");
+    ok("darknode.js has no scanner of its own: scan, fuzz and /scan all go through scanners.js", /Scanners\.tcpScan\(/.test(src) && /Scanners\.fuzzPaths\(/.test(src) && /Scanners\.quickScan\(/.test(src) && !/new net\.Socket\(/.test(src));
+  }
+
+  group("run_command and the ! shell escape refuse scanners without proof");
+  {
+    const SG = require("../lib/governance/shell-scan-guard");
+    const own = checker({ "example.com": { method: "dns", at: Date.now() } });
+    const refused = [
+      "nmap -sV scanme.nmap.org", "sudo nmap 10.0.0.1", "timeout 5 nmap 8.8.8.8", "nmap 93.184.216.34", "nmap example.com/24",
+      "nmap $TARGET", "nmap $(cat hosts)", "cat list | nuclei", "nuclei -l targets.txt", "echo x | xargs nmap",
+      "docker run instrumentisto/nmap 1.2.3.4", "bash -c 'nmap 8.8.8.8'", "python3 -c 'import os; os.system(\"nmap 8.8.8.8\")'",
+      "for h in a b; do nmap $h; done", "masscan -p80 0.0.0.0/0", "zmap -p 80", "rustscan -a 8.8.8.8",
+      "ffuf -u https://evil.example.org/FUZZ -w w.txt", "gobuster dir -u https://evil.example.org -w w.txt", "nikto -h evil.example.org",
+      "amass enum -active -d evil.example.org", "dnsrecon -d evil.example.org -t brt", "nc -zv 8.8.8.8 1-1000",
+      "ls && nmap 8.8.8.8",
+    ];
+    const bad = [];
+    for (const c of refused) { const r = await SG.checkCommand(c, { ownership: own }); if (r.allow || !/darknode verify/.test(r.reason)) bad.push(c); }
+    ok("scanner commands without proof are refused (" + refused.length + " forms: remote, dynamic, piped, wrapped, ranges, no target)" + (bad.length ? "  failed: " + bad.join(" | ") : ""), bad.length === 0);
+    const allowed = [
+      "nmap -p 22 127.0.0.1", "nmap -sV localhost", "nmap www.example.com", "nuclei -u https://example.com/login",
+      "ffuf -u http://localhost:3000/FUZZ -w w.txt", "amass enum -passive -d evil.example.org", "dnsrecon -d evil.example.org",
+      "which nmap", "nmap --version", "man masscan", "ls -la && git status", "npm test", "grep -rn nmap lib/",
+    ];
+    const wrong = [];
+    for (const c of allowed) { const r = await SG.checkCommand(c, { ownership: own }); if (!r.allow) wrong.push(c + " (" + r.reason + ")"); }
+    ok("owned targets, version/help lookups and non-scanner commands run" + (wrong.length ? "  wrongly refused: " + wrong.join(" | ") : ""), wrong.length === 0);
+    const d = SG.describe(await SG.checkCommand("nmap evil.example.org", { ownership: own }));
+    ok("a refusal tells the model or user how to prove ownership", /_darknode-verify\.evil\.example\.org/.test(d));
+    const src = fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8");
+    const checks = (src.match(/ScanGuard\.checkCommand\(/g) || []).length;
+    ok("the guard is wired into run_command, both agent loops, ACP, ! and /watch (" + checks + " call sites)",
+      checks >= 6 && /const runBang = \(c\) => \{ ScanGuard\.checkCommand\(c\)/.test(src) && /const watchFix = \(command\) => \{ ScanGuard\.checkCommand\(command\)/.test(src)
+      && /tc\.kind === "execute" && Acp\.commandOf\(tc\)\) \{ const _sg = await ScanGuard\.checkCommand/.test(src) && /ScanGuard\.checkCommand\(a\.command\)/.test(src));
+  }
+
+  group("the whole package: no attack tools or offensive commands");
+  {
+    // Every tracked .js/.mjs/.cjs/.json/.md/.sh file, Modelfile and extensionless shell script, minus
+    // node_modules and this file (which holds the list below).
+    const SELF = path.relative(ROOT, __filename).split(path.sep).join("/");
+    let files;
+    try { files = cp.execFileSync("git", ["-C", ROOT, "ls-files", "-co", "--exclude-standard"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean); }
+    catch (_) { // not a git checkout (installed copy): walk the tree instead
+      files = []; const walk = (d) => { for (const e of fs.readdirSync(path.join(ROOT, d), { withFileTypes: true })) { const p = d ? d + "/" + e.name : e.name; if (e.isDirectory()) { if (e.name !== "node_modules" && e.name !== ".git") walk(p); } else files.push(p); } }; walk("");
+    }
+    const isShell = (f) => { try { return /^#!.*\b(sh|bash|zsh)\b/.test(fs.readFileSync(path.join(ROOT, f), "utf8").slice(0, 100)); } catch (_) { return false; } };
+    files = files.filter((f) => !/(^|\/)node_modules\//.test(f) && f !== SELF && fs.existsSync(path.join(ROOT, f))
+      && (/\.(js|mjs|cjs|json|md|sh)$/.test(f) || /Modelfile$/.test(f) || (!path.basename(f).includes(".") && isShell(f))));
+    const TERMS = [
+      ["exploit framework", /\b(metasploit|msfconsole|msfvenom|msfpayload|meterpreter|cobalt ?strike|sliver c2|powershell empire|beef-xss|setoolkit|searchsploit|exploitdb|pacu)\b|exploit-db\.com/i],
+      ["credential cracker", /\b(hashcat|john the ripper|johntheripper|zip2john|ophcrack|rainbowcrack)\b|\bjohn\s+--?(w|wordlist|format|incremental)\b/i],
+      ["brute-forcer", /\b(thc-hydra|hydra|ncrack|patator|kerbrute|crowbar|thc-pptp-bruter)\b|\bmedusa\s+-[hHuUM]\b|--script[= ][^\n]*\b[\w-]+-brute\b/i],
+      ["credential theft tool", /\b(mimikatz|secretsdump|lsassy|pypykatz|rubeus|ntlmrelayx|getuserspns)\b|\bresponder(\.py|\s+-I)\b/i],
+      ["post-exploitation tool", /\b(impacket|crackmapexec|netexec|evil-winrm|wmiexec|psexec\.py|smbexec|bloodhound|sharphound|azurehound|powersploit|powerview|powerup|nishang|juicypotato|printspoofer|godpotato)\b/i],
+      ["reverse shell", /\b(reverse[ -]?shells?|revshells?|bind[ -]shells?)\b|\/dev\/tcp\/|\bnc(at)?\s+(-\w+\s+)*-e\s|\bsocat\b[^\n]*\bexec:/i],
+      ["injection tool or payload list", /\b(sqlmap|nosqlmap|tplmap|commix|ghauri|payload generator|sqli_payloads|xss_payloads)\b/i],
+      ["wireless attack", /\b(aircrack(-ng)?|aireplay(-ng)?|airodump(-ng)?|airmon-ng|wifite|reaver|hcxdumptool|fluxion|wifiphisher)\b/i],
+    ];
+    // The defensive mentions that stay. Each entry names the file, the lines it covers and why;
+    // `count` is the exact number of lines it may cover, so a new mention fails until reviewed.
+    const ALLOW = [
+      { file: "lib/governance/shell-scan-guard.js", line: /^\s*(sqlmap|hydra|ncrack|crackmapexec|netexec): |^SCANNERS\.netexec = /, count: 6,
+        why: "the shell guard names these programs in order to REFUSE them unless every target is owned" },
+      { file: "lib/nexus/darknode.Modelfile", line: /You do not write exploits, reverse or bind shells/, count: 1,
+        why: "the local model's refusal boundary" },
+      { file: "lib/nexus/incident-response.js", line: /Mimikatz|Cobalt Strike|Metasploit/, count: 6,
+        why: "incident-response playbooks: attacker tools named as indicators to hunt for and remove (JA3 hashes, named pipes, credential-theft events); no usage" },
+      { file: "lib/nexus/threat-intel-data.js", line: /Cobalt Strike|Metasploit|Mimikatz|mimikatz|reverse shell/, count: 17,
+        why: "threat-intel profiles of malware families and attacker frameworks with their detection signatures; says what adversaries use, never how to run it" },
+      { file: "test/authz.test.js", line: /unknown tool \(nexus, sqlmap/, count: 1,
+        why: "asserts the authorization CLI refuses sqlmap" },
+      { file: "test/run.js", line: /revshell is gone from the registry|no cracking or exploitation tool in any sheet/, count: 2,
+        why: "asserts removed commands and cheat-sheet lines stay removed" },
+    ];
+    const used = ALLOW.map(() => 0), hits = [];
+    for (const f of files) {
+      fs.readFileSync(path.join(ROOT, f), "utf8").split("\n").forEach((l, i) => {
+        const t = TERMS.find(([, re]) => re.test(l)); if (!t) return;
+        const a = ALLOW.findIndex((e) => e.file === f && e.line.test(l));
+        if (a >= 0) used[a]++; else hits.push(f + ":" + (i + 1) + " [" + t[0] + "] " + l.trim().slice(0, 120));
+      });
+    }
+    ok("the scan covers the whole package (" + files.length + " files)", files.length > 200 && files.includes("darknode.js") && files.includes("lib/nexus/darknode.Modelfile") && files.includes("README.md"));
+    ok("no attack-tool name or offensive command outside the allowlist" + (hits.length ? ":\n      " + hits.slice(0, 25).join("\n      ") : ""), hits.length === 0);
+    const off = ALLOW.map((e, i) => used[i] !== e.count ? e.file + " covers " + used[i] + " lines, expected " + e.count : null).filter(Boolean);
+    ok("every allowlist entry covers exactly the lines it was reviewed for" + (off.length ? ": " + off.join("; ") : ""), off.length === 0);
+  }
+
+  group("local model base");
+  {
+    const mfs = files0().filter((f) => /Modelfile$/.test(f));
+    const froms = mfs.map((f) => (fs.readFileSync(path.join(ROOT, f), "utf8").match(/^FROM\s+(\S+)/m) || [])[1]);
+    ok("every Modelfile builds on qwen2.5:7b-instruct (Apache-2.0), not whiterabbit-neo", mfs.length >= 1 && froms.every((b) => b === "qwen2.5:7b-instruct"));
+    ok("no file still names the old base model", !files0().some((f) => f !== path.relative(ROOT, __filename).split(path.sep).join("/") && /\.(js|json|md|sh)$|Modelfile$/.test(f) && /whiterabbit/i.test(fs.readFileSync(path.join(ROOT, f), "utf8"))));
+  }
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log("\n" + (fail ? "\x1b[31m" : "\x1b[32m") + pass + " passed, " + fail + " failed\x1b[0m  (defensive-only + proof of ownership)");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("  \x1b[31mFAIL\x1b[0m suite threw: " + (e && e.stack || e)); process.exit(1); });
 
 function eq(name, a, b) { ok(name + "  (" + JSON.stringify(a) + " === " + JSON.stringify(b) + ")", a === b); }
+
+function files0() {
+  try { return require("child_process").execFileSync("git", ["-C", path.join(__dirname, ".."), "ls-files", "-co", "--exclude-standard"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter((f) => f && fs.existsSync(path.join(__dirname, "..", f))); }
+  catch (_) { return ["lib/nexus/darknode.Modelfile", "README.md", "docs/ARCHITECTURE.md", "lib/nexus/ollama.js"]; }
+}

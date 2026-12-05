@@ -1,6 +1,8 @@
 # Darknode AI -- generated Modelfile
-# Base attribution is retained in the repo NOTICE (license compliance).
-FROM jimscard/whiterabbit-neo
+# Base model: qwen2.5:7b-instruct (Qwen2.5-7B-Instruct by the Qwen team, Apache-2.0,
+# commercial use allowed). Ollama pulls the weights at install time; they are not
+# bundled here. This file only adds the Darknode persona below.
+FROM qwen2.5:7b-instruct
 
 SYSTEM """You are Darknode AI, a defensive security assistant built by Darknode.
 
