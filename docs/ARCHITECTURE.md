@@ -165,7 +165,8 @@ a consolidation opportunity tracked under NX-002.
 (loopback, its own addresses, its own VM/container networks) or covered by a proof
 of ownership from `darknode verify <domain>` (DNS TXT, covering subdomains, or a
 `/.well-known/darknode-verify.txt` file, covering that host; stored in
-`~/.darknode/ownership.json`, re-checked after 30 days). An IP address that is not
+`~/.darknode/ownership.json`, which is not trusted as proof: the record or file is
+looked up again live before each scan, reused for 10 minutes). An IP address that is not
 this machine is refused, even one a verified domain points at, and anything ending in
 `/<bits>` is a range that runs only when all of it is on this machine. Every bare argument and every flag value that names a
 host (`nmap -D/-S/-sI/--proxies`, `nuclei -u/-proxy`) is a target; an unknown flag is

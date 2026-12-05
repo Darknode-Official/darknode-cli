@@ -21,8 +21,9 @@ const Scanners = require("../lib/toolkit/scanners");
 
 const IFS = { lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" }] };
 const checker = (verified) => O.createOwnership({
-  store: O.memoryStore({ tokens: {}, verified: verified || {} }), interfaces: IFS, random: () => "t0k3n",
-  resolveTxt: async () => { throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); },
+  // a preloaded verified domain also has its TXT record published: check() looks it up live
+  store: O.memoryStore({ tokens: Object.fromEntries(Object.keys(verified || {}).map((d) => [d, "t0k3n"])), verified: verified || {} }), interfaces: IFS, random: () => "t0k3n",
+  resolveTxt: async (n) => { if (verified && verified[n.replace(/^_darknode-verify\./, "")]) return [["darknode-verify=t0k3n"]]; throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); },
   fetchText: async () => ({ status: 404, body: "" }),
 });
 const own = checker({ "example.com": { method: "dns", at: Date.now() } });

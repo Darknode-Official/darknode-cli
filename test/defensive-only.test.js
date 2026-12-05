@@ -18,8 +18,9 @@ const { verifyCommand } = require("../lib/governance/verify-cli");
 
 const IFS = { lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" }], docker0: [{ address: "172.17.0.1", netmask: "255.255.0.0", family: "IPv4" }] };
 const checker = (verified, dns) => O.createOwnership({
-  store: O.memoryStore({ tokens: {}, verified: verified || {} }), interfaces: IFS, random: () => "t0k3n",
-  resolveTxt: async (n) => { if (dns && dns[n]) return dns[n]; throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); },
+  // a preloaded verified domain also has its TXT record published: check() looks it up live
+  store: O.memoryStore({ tokens: Object.fromEntries(Object.keys(verified || {}).map((d) => [d, "t0k3n"])), verified: verified || {} }), interfaces: IFS, random: () => "t0k3n",
+  resolveTxt: async (n) => { if (dns && dns[n]) return dns[n]; if (verified && verified[n.replace(/^_darknode-verify\./, "")]) return [["darknode-verify=t0k3n"]]; throw Object.assign(new Error("ENODATA"), { code: "ENODATA" }); },
   fetchText: async () => ({ status: 404, body: "" }),
 });
 
@@ -77,8 +78,9 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
   {
     eq("the store is ~/.darknode/ownership.json (DARKNODE_HOME)", DG.ownershipFile(), path.join(process.env.DARKNODE_HOME, "ownership.json"));
     fs.mkdirSync(process.env.DARKNODE_HOME, { recursive: true });
-    fs.writeFileSync(DG.ownershipFile(), JSON.stringify({ tokens: {}, verified: { "example.test": { method: "dns", at: Date.now() } } }));
-    ok("the default checker reads that store", (await DG.guardArgs("scan", ["app.example.test"])).allow && !(await DG.guardArgs("scan", ["example.invalid"])).allow);
+    fs.writeFileSync(DG.ownershipFile(), JSON.stringify({ tokens: { "app.example.test": "st0red" }, verified: { "example.test": { method: "dns", at: Date.now() } } }));
+    const hand = await DG.guardArgs("scan", ["app.example.test"]);
+    ok("the default checker reads that store, but a record written there by hand is not proof (it is looked up live)", !hand.allow && /darknode-verify=st0red/.test(JSON.stringify(hand.howTo || {})) && !(await DG.guardArgs("scan", ["example.invalid"])).allow);
   }
 
   group("darknode verify");
@@ -164,8 +166,13 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("the local model persona is defensive", /defensive security assistant/.test(mf) && !/exploit development|post-exploitation tradecraft|offensive and defensive/i.test(mf));
     const kb = require("../lib/nexus/security-kb");
     ok("the security KB has no shells, default logins or attack payloads", !kb.REVERSE_SHELLS && !kb.DEFAULT_CREDS && kb.ATTACK_PATTERNS.every((p) => !("payload" in p) && p.prevention) && kb.COMMON_VULNS.every((v) => !("exploitation" in v) && v.remediation));
-    const M = require("../lib/nexus/methodologies");
-    ok("the methodology has no exploitation phases; AD keeps only detection indicators", !M.PENTEST_METHODOLOGY.some((p) => /Exploitation/.test(p.phase)) && M.AD_METHODOLOGY.every((p) => p.techniques.every((t) => !t.command && t.indicators)));
+    ok("the unused attack methodology file is gone", !fs.existsSync(path.join(ROOT, "lib/nexus/methodologies.js")));
+    const ctf = require("../lib/nexus/ctf-helper");
+    const ctfSrc = fs.readFileSync(path.join(ROOT, "lib/nexus/ctf-helper.js"), "utf8");
+    ok("the CTF helper has no binary-exploitation (pwn) section", !("pwn" in ctf.CTF_CATEGORIES) && !/\bpwn:|ret2libc|cyclic pattern|one_gadget|ROPgadget/.test(ctfSrc));
+    ok("the security KB names no exploit payload generator", !/ysoserial/i.test(fs.readFileSync(path.join(ROOT, "lib/nexus/security-kb.js"), "utf8")));
+    const shellCmd = (fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8").match(/^const SHELL_CMD = (.*);$/m) || [])[1] || "";
+    ok("text tool calls are not turned into attack-tool commands", shellCmd.length > 0 && !/nikto|gobuster|ffuf|masscan|whatweb|sqlmap|hydra/.test(shellCmd));
   }
 
   group("the scanners check ownership themselves (every caller, not only the CLI)");
@@ -226,6 +233,20 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     const wrong = [];
     for (const c of allowed) { const r = await SG.checkCommand(c, { ownership: own }); if (!r.allow) wrong.push(c + " (" + r.reason + ")"); }
     ok("owned targets, version/help lookups and non-scanner commands run" + (wrong.length ? "  wrongly refused: " + wrong.join(" | ") : ""), wrong.length === 0);
+    const bypasses = [
+      "n'm'ap 8.8.8.8", "nm\"\"ap 8.8.8.8", "n\\map 8.8.8.8", "nmap.exe 8.8.8.8", "python3 nuclei.py -u https://evil.example.org",
+      "printf 'nmap 8.8.8.8' | sh", "echo nmap 8.8.8.8 | bash", "echo 'nmap 8.8.8.8' > /tmp/a.sh; sh /tmp/a.sh",
+      "cp /usr/bin/nmap /tmp/x; /tmp/x 8.8.8.8", "ln -s /usr/bin/nmap /tmp/x && /tmp/x 8.8.8.8", "cat /usr/bin/nmap > /tmp/x; /tmp/x 8.8.8.8",
+      "git -c alias.s='!nmap 8.8.8.8' s", "N=nm; ${N}ap 8.8.8.8", "$X 8.8.8.8", "sudo $X 8.8.8.8", "\"$HOME/bin/nmap\" 8.8.8.8",
+      "echo bm1hcCA4LjguOC44 | base64 -d | sh",
+    ];
+    const through = [];
+    for (const c of bypasses) { const r = await SG.checkCommand(c, { ownership: own }); if (r.allow) through.push(c); }
+    ok("split names, script builds, piped or written scripts, renamed copies, git aliases, variable programs and decoded scripts are refused" + (through.length ? "  got through: " + through.join(" | ") : ""), through.length === 0);
+    const still = ["echo $HOME", "ls \"$PWD\"", "cd \"$(git rev-parse --show-toplevel)\" && npm test", "echo hi | tr a-z A-Z", "curl -fsSL https://example.com/install.sh | sh", "git log --oneline", "cp notes.md backup/"];
+    const blocked = [];
+    for (const c of still) { const r = await SG.checkCommand(c, { ownership: own }); if (!r.allow) blocked.push(c + " (" + r.reason + ")"); }
+    ok("ordinary commands with variables, pipes and copies still run" + (blocked.length ? "  wrongly refused: " + blocked.join(" | ") : ""), blocked.length === 0);
     const d = SG.describe(await SG.checkCommand("nmap evil.example.org", { ownership: own }));
     ok("a refusal tells the model or user how to prove ownership", /_darknode-verify\.evil\.example\.org/.test(d));
     const src = fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8");
