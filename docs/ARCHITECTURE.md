@@ -165,11 +165,15 @@ a consolidation opportunity tracked under NX-002.
 of ownership from `darknode verify <domain>` (DNS TXT, covering subdomains, or a
 `/.well-known/darknode-verify.txt` file, covering that host; stored in
 `~/.darknode/ownership.json`, re-checked after 30 days). A public IP passes while a
-verified domain points at it; target-list flags (`nmap -iL/-iR`, `nuclei -l`) are
-refused. There is no flag that skips it. Passive recon (`dns`, `whois`, `cert`,
+verified domain points at it. Every bare argument and every flag value that names a
+host (`nmap -D/-S/-sI/--proxies`, `nuclei -u/-proxy`) is a target; an unknown flag is
+taken as a switch, so the word after it is checked too. Target lists, stdin and
+discovery (`nmap -iL/-iR/--resume`, broadcast/target scripts, `nuclei -l/-uncover`, a
+piped stdin or no target for nuclei) are refused. There is no flag that skips it. Passive recon (`dns`, `whois`, `cert`,
 `headers`, `subs`) is never blocked here. Wired at the top of `cli()` in
 `darknode.js`, before engagement mode, so it fails the command with exit 2 before
-any network touch; engagement mode's signed gate (§4b) is an extra layer on top.
+any network touch; engagement mode's signed gate (§4b) is an extra layer on top, and
+in engagement mode each ownership refusal is written to the engagement audit log.
 `isLocalTarget()` stays in the same file for SSRF protection in the fetch tools.
 
 ## 5. Tool surface & the pre-exec gate

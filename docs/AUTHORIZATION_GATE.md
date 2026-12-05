@@ -11,7 +11,7 @@ preference. This gate is the enforcement point and the evidence trail.
 
 - Only tools in the gated registry run (`engagement-gate.js` `TOOLS`): `scan headers cert dns whois ipinfo subs subrecon fuzz nmap nuclei`.
   Everything else that touches the network or spawns things (`nexus`, `api`, `serve`, `git`, `setup`, the interactive menu) is refused. Offline helpers (hash, encode, cheat sheets…) still work. It is an allow-list.
-- Proof of ownership still applies: every target of an active command (`scan nmap nuclei fuzz subrecon`) must be this machine or a domain verified with `darknode verify` (`default-guard.js`, `ownership.js`). A signed engagement adds the checks below on top; it never replaces that proof.
+- Proof of ownership still applies: every target of an active command (`scan nmap nuclei fuzz subrecon`) must be this machine or a domain verified with `darknode verify` (`default-guard.js`, `ownership.js`). A signed engagement adds the checks below on top; it never replaces that proof. Ownership refusals are written to the engagement's audit log (`event: ownership_refused`; `audit-unscoped.jsonl` for an unknown engagement).
 - Before each run the gate checks, and **denies on any failure**:
   1. a signed authorization exists for the engagement, signed by a key in `authorizers.json`
   2. the record is valid (client signatory, agreement ref + sha256 of the signed PDF, asset-ownership attestation, window, emergency contact, ≥1 scope entry, permitted action classes)

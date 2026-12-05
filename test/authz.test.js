@@ -281,7 +281,7 @@ G.guard(ID, "scan", ["evil.example.org"], () => { ran++; }).catch(() => {}).then
   r = run(["api", "start"]); ok("api server refused", r.status === 1 && /UNKNOWN_TOOL/.test(r.stderr));
   r = run(["serve", "."]); ok("serve refused", r.status === 1);
   r = run([]); ok("interactive menu refused", r.status === 1 && /engagement mode/.test(r.stderr));
-  r = run(["nmap", "-iL", "x", "127.0.0.1"]); ok("darknode nmap with target-list flag refused (its targets cannot be proven owned)", r.status === 2 && /from a file or at random/.test(r.stderr));
+  r = run(["nmap", "-iL", "x", "127.0.0.1"]); ok("darknode nmap with target-list flag refused (its targets cannot be proven owned)", r.status === 2 && /from a file, standard input, a search engine or at random/.test(r.stderr));
   r = run(["uuid"]); ok("offline helper still works", r.status === 0 && /^[0-9a-f-]{36}/.test(r.stdout));
   r = run(["scan", "127.0.0.1", "1"], { DARKNODE_ENGAGEMENT: "no-such-engagement" }); ok("engagement without authorization refused", r.status === 1 && /NO_AUTHORIZATION/.test(r.stderr));
   ok("the ungated legacy entry is gone", !fs.existsSync(path.join(__dirname, "..", "darknode-legacy.js")));

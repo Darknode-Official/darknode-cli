@@ -150,6 +150,23 @@ test("the file store writes a private file", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("a refused bare word, IP or range writes no token; a refused real domain does", async () => {
+  let saves = 0, data = { tokens: {}, verified: {} };
+  const store = { load: () => JSON.parse(JSON.stringify(data)), save: (d) => { saves++; data = JSON.parse(JSON.stringify(d)); } };
+  const own = O.createOwnership({ store, interfaces: IFS, random: () => "t0k", resolveTxt: async () => { throw new Error("ENODATA"); }, resolveAddrs: async () => [], fetchText: async () => ({ status: 404, body: "" }) });
+  for (const t of ["somehost", "80", "8.8.8.8", "203.0.113.0/24", "2001:db8::/64", "192.168.0,1.1", "-x", ""]) {
+    const r = await own.check(t);
+    assert.strictEqual(r.allow, false, t);
+    assert.strictEqual(r.howTo, undefined, t);
+  }
+  assert.strictEqual(saves, 0);
+  assert.deepStrictEqual(data.tokens, {});
+  const r = await own.check("shop.example.com");
+  assert.strictEqual(r.allow, false);
+  assert.strictEqual(r.howTo.domain, "shop.example.com");
+  assert.deepStrictEqual(Object.keys(data.tokens), ["shop.example.com"]);
+});
+
 (async () => {
   let fail = 0;
   for (const [name, fn] of tests) {

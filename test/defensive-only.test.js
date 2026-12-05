@@ -52,9 +52,26 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
   {
     const own = checker();
     process.env.DARKNODE_AUTHORIZED = "1";
-    const r = await DG.guardArgs("scan", ["evil.example.com", "--authorized"], { authorized: true, ownership: own });
+    let r = await DG.guardArgs("scan", ["evil.example.com", "--authorized"], { authorized: true, ownership: own });
     delete process.env.DARKNODE_AUTHORIZED;
     ok("--authorized / DARKNODE_AUTHORIZED / opts.authorized do not bypass", !r.allow);
+    r = await DG.guardArgs("nmap", ["127.0.0.1", "somehost"], { ownership: own });
+    ok("a bare word next to a local target is refused (nmap 127.0.0.1 somehost)", !r.allow && /"somehost" is not a public domain/.test(r.reason));
+    r = await DG.guardArgs("scan", ["somehost"], { ownership: own });
+    ok("a bare word on its own is refused", !r.allow && /not a public domain/.test(r.reason));
+    ok("every bare argument to nmap is a target (nmap 127.0.0.1 80 would scan 0.0.0.80)", !(await DG.guardArgs("nmap", ["127.0.0.1", "80"], { ownership: own })).allow);
+    ok("flag values that name a host are targets (-D, -S, -sI, --proxies, attached -Dx, nuclei -proxy)",
+      !(await DG.guardArgs("nmap", ["-D", "decoy.example.com", "127.0.0.1"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-S", "8.8.8.8", "127.0.0.1"], { ownership: own })).allow &&
+      !(await DG.guardArgs("nmap", ["-sI", "zombie.example.com", "127.0.0.1"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["--proxies", "http://p.example.com:8080", "127.0.0.1"], { ownership: own })).allow &&
+      !(await DG.guardArgs("nmap", ["-Ddecoy.example.com", "127.0.0.1"], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["127.0.0.1", "-proxy", "http://p.example.com:8080"], { ownership: own })).allow);
+    ok("flag values that are not hosts are not targets", (await DG.guardArgs("nmap", ["-sV", "-p", "80", "--top-ports", "100", "-oN", "out.txt", "--script", "http-title", "127.0.0.1"], { ownership: own })).allow &&
+      (await DG.guardArgs("nuclei", ["127.0.0.1", "-t", "http/", "-severity", "high", "-o", "out.txt"], { ownership: own })).allow && (await DG.guardArgs("fuzz", ["http://localhost:3000/", "words.txt"], { ownership: own })).allow);
+    ok("an unknown flag is a switch, so the word after it is still checked", !(await DG.guardArgs("nmap", ["--some-new-flag", "evil.example.com", "127.0.0.1"], { ownership: own })).allow);
+    ok("nmap long-option prefixes and attached list flags are refused (--resu, -iLfile, -niL)", !(await DG.guardArgs("nmap", ["--resu", "scan.log"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-iLhosts.txt"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-niL", "hosts.txt"], { ownership: own })).allow);
+    ok("nmap scripts that find their own hosts are refused", !(await DG.guardArgs("nmap", ["--script", "broadcast-ping", "127.0.0.1"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["--script-args", "newtargets", "127.0.0.1"], { ownership: own })).allow);
+    ok("nuclei with targets from stdin is refused (no target, -l -, a pipe, -uncover)", !(await DG.guardArgs("nuclei", [], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["-l", "-"], { ownership: own })).allow &&
+      !(await DG.guardArgs("nuclei", ["127.0.0.1"], { ownership: own, stdinPiped: true })).allow && !(await DG.guardArgs("nuclei", ["127.0.0.1", "-"], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["127.0.0.1", "-uq", "x"], { ownership: own })).allow &&
+      (await DG.guardArgs("nuclei", ["127.0.0.1"], { ownership: own, stdinPiped: false })).allow);
     ok("target lists and random targets are refused", !(await DG.guardArgs("nmap", ["-iL", "hosts.txt"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-iR", "100"], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["-list=urls.txt"], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["-l", "urls.txt"], { ownership: own })).allow);
   }
   {
@@ -89,6 +106,28 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("engagement mode still needs proof of ownership", r.status === 2 && /refused/.test(r.stderr));
     r = dn(["scan", "127.0.0.1", "1"]);
     ok("a loopback scan runs (exit 0)", r.status === 0);
+    r = dn(["nmap", "127.0.0.1", "somehost"]);
+    ok("nmap 127.0.0.1 somehost is refused (exit 2)", r.status === 2 && /"somehost" is not a public domain/.test(r.stderr));
+    const fresh = path.join(TMP, "fresh-home");
+    for (const a of [["nmap", "127.0.0.1", "somehost"], ["scan", "8.8.8.8"], ["scan", "10.0.0.0/8"]]) dn(a, { DARKNODE_HOME: fresh });
+    ok("refusing a bare word, an IP or a range writes no proof store", !fs.existsSync(path.join(fresh, "ownership.json")));
+    if (process.platform !== "win32") {
+      const sh = cp.spawnSync("sh", ["-c", "echo evil.example.com | \"$0\" \"$1\" nuclei 127.0.0.1", process.execPath, path.join(ROOT, "darknode.js")],
+        { encoding: "utf8", timeout: 30000, env: Object.assign({}, process.env, { HOME: TMP, DARKNODE_HOME: path.join(TMP, "cli-home"), DARKNODE_ENGAGEMENT: "", NO_COLOR: "1" }) });
+      ok("nuclei with a pipe on stdin is refused (exit 2)", sh.status === 2 && /piped input/.test(sh.stderr));
+    }
+    {
+      const G = require("../lib/governance/engagement-gate");
+      const eh = path.join(TMP, "eng-home");
+      fs.mkdirSync(path.join(eh, "engagements", "acme-q4"), { recursive: true });
+      r = dn(["scan", "203.0.113.9", "1"], { DARKNODE_ENGAGEMENT: "acme-q4", DARKNODE_HOME: eh });
+      const log = path.join(eh, "engagements", "acme-q4", "audit.jsonl");
+      const recs = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+      ok("an ownership refusal in engagement mode is written to the engagement audit log", r.status === 2 && recs.some((e) => e.event === "ownership_refused" && e.tool === "scan" && e.target === "203.0.113.9" && e.allow === false) && G.auditVerifyFile(log).ok);
+      r = dn(["nmap", "-iL", "hosts.txt"], { DARKNODE_ENGAGEMENT: "no-such-engagement", DARKNODE_HOME: eh });
+      const un = path.join(eh, "audit-unscoped.jsonl");
+      ok("for an unknown engagement it goes to the unscoped audit log", r.status === 2 && fs.existsSync(un) && /ownership_refused/.test(fs.readFileSync(un, "utf8")));
+    }
     r = dn(["verify"]);
     ok("darknode verify with no domain prints its help", r.status === 2 && /proof of ownership/.test(r.stdout));
     r = dn(["verify", "list"]);
@@ -117,7 +156,8 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("the interactive menu has no shell or payload builders", !/menuShell|menuPayloads|printPayloads|Reverse shell generator/.test(src));
     ok("--authorized and DARKNODE_AUTHORIZED are gone from the CLI", !/--authorized|DARKNODE_AUTHORIZED/.test(src));
     const tools = dn(["tools"]).stdout;
-    ok("the installer catalog has no sqlmap, hydra, hashcat or john", !/\b(sqlmap|hydra|hashcat|john)\b/.test(tools) && /nmap/.test(tools));
+    ok("the installer catalog has no sqlmap, hydra, hashcat, john, metasploit, impacket or crackmapexec", !/\b(sqlmap|hydra|hashcat|john|metasploit|impacket|crackmapexec)\b/i.test(tools) && /nmap/.test(tools));
+    ok("the gated dual-use tools stay in the catalog", ["masscan", "gobuster", "ffuf", "nuclei"].every((t) => tools.includes(t)));
     const { createAPIServer } = require("../lib/cli/api-server");
     ok("the local API has no payload generator", !Object.keys(createAPIServer({ port: 0, token: "x" }).ENDPOINTS).some((k) => /payload/.test(k)));
     const mf = fs.readFileSync(path.join(ROOT, "lib/nexus/darknode.Modelfile"), "utf8");

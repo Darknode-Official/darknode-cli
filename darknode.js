@@ -105,9 +105,6 @@ const TOOLS = [
   ["gobuster", "Web", "sudo apt install -y gobuster"],
   ["ffuf", "Web", "sudo apt install -y ffuf"],
   ["nuclei", "Web", "go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"],
-  ["metasploit", "Exploit", "sudo apt install -y metasploit-framework"],
-  ["impacket", "Post-ex", "pipx install impacket"],
-  ["crackmapexec", "Post-ex", "pipx install crackmapexec"],
 ];
 
 // ---------- helpers ----------
@@ -607,7 +604,7 @@ function labUp(target, opts) {
   console.log("    2. VirtualBox → Import, then set the VM's network to " + bold("Host-only Adapter") + gray("  (NOT NAT/Bridged — keeps it off the internet)"));
   console.log("    3. Take a snapshot named " + bold("clean") + gray("  so you can revert after each session"));
   console.log("    4. Boot it; default login " + bold("msfadmin / msfadmin") + gray("  — attack its host-only IP from your machine"));
-  console.log("  " + gray("Metasploit pairs with this: ") + "msfconsole" + gray("  ·  never bridge this VM to a real network."));
+  console.log("  " + gray("Never bridge this VM to a real network."));
 }
 
 function labSandbox() {
@@ -843,14 +840,20 @@ function refuseActive(g) {
 }
 // Engagement mode (DARKNODE_ENGAGEMENT=<id>): only gated tools run, each behind the
 // authorization & scope gate (lib/governance/engagement-gate.js). Allow-list, fail closed.
+// A shell pipe or a redirected file on stdin (not a terminal, not a parent's socket).
+function stdinIsPipeOrFile() { try { const s = require("fs").fstatSync(0); return s.isFIFO() || s.isFile(); } catch (_) { return false; } }
 async function cli(args) {
   const eng = process.env.DARKNODE_ENGAGEMENT, [cmd, ...rest] = args;
   if (cmd === "authz") { process.exitCode = await require("./lib/governance/authz-cli").authzCommand(rest); return; }
   if (cmd === "verify") { process.exitCode = await require("./lib/governance/verify-cli").verifyCommand(rest, { red, green, yellow, cyan, gray, bold }); return; } // gathers proof; usable in engagement mode too
   const DG = require("./lib/governance/default-guard");
   if (DG.ACTIVE.has(cmd)) {
-    const g = await DG.guardArgs(cmd, rest); // every target in argv, not only the first
-    if (!g.allow) { refuseActive(g); process.exitCode = 2; return; }
+    const g = await DG.guardArgs(cmd, rest, { stdinPiped: stdinIsPipeOrFile() }); // every target in argv, not only the first
+    if (!g.allow) {
+      // in engagement mode the refusal goes on the engagement's audit trail too
+      if (eng) require("./lib/governance/engagement-gate").auditOwnership(eng, { event: "ownership_refused", tool: cmd, argv: rest, target: g.target || null, reason: g.reason });
+      refuseActive(g); process.exitCode = 2; return;
+    }
   }
   if (!eng) return cliRun(args);
   const G = require("./lib/governance/engagement-gate");
@@ -876,7 +879,7 @@ async function cliRun(args, gate) {
   else if (cmd === "subs") { const r = await subs(rest[0] || ""); if (r.err) { console.log(r.err); return; } r.forEach((s) => console.log(sanitizeTerm(String(s)))); }
   else if (cmd === "nmap") { const host = rest[0]; if (!host) return usage(); if (hasBin("nmap")) await runTool("nmap", rest.length > 1 ? rest : ["-T4", "-F", host]); else { console.log(yellow("nmap not installed — using Darknode's native scanner instead.")); await scan(host, parsePorts(rest[1])); } }
   else if (cmd === "nuclei") { const t = rest[0]; if (!t) return usage(); if (!hasBin("nuclei")) { console.log(red("nuclei not installed — get it: https://github.com/projectdiscovery/nuclei  (go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)")); return; } await runTool("nuclei", ["-u", t, ...rest.slice(1)]); }
-  else if (cmd === "subrecon") { if (!rest[0]) return usage(); await subrecon(rest[0], ownedFilter(gate && gate.filter)); }
+  else if (cmd === "subrecon") { if (!rest[0]) return usage(); await subrecon(rest[0], ownedFilter(gate && gate.filter, process.env.DARKNODE_ENGAGEMENT)); }
   else if (cmd === "cve") await cveSearch(rest.join(" "));
   else if (cmd === "fuzz") await fuzz(rest[0], rest[1]);
   else if (cmd === "git") {
@@ -1853,15 +1856,16 @@ function readClipboard() {
 
 // Run an external tool with inherited stdio (streams its output live). Used by
 // the nmap / nuclei wrappers.
-function runTool(bin, args) { return new Promise((res) => { let p; try { p = spawn(bin, args, { stdio: "inherit" }); } catch (e) { console.log(red(bin + ": " + e.message)); return res(1); } p.on("close", (c) => res(c || 0)); p.on("error", (e) => { console.log(red(bin + ": " + e.message)); res(1); }); }); }
+function runTool(bin, args) { return new Promise((res) => { let p; try { p = spawn(bin, args, { stdio: bin === "nuclei" ? ["ignore", "inherit", "inherit"] : "inherit" }); } catch (e) { console.log(red(bin + ": " + e.message)); return res(1); } p.on("close", (c) => res(c || 0)); p.on("error", (e) => { console.log(red(bin + ": " + e.message)); res(1); }); }); }
 
 // subrecon probes every subdomain crt.sh lists: keep only the ones covered by a proof of
 // ownership (a DNS proof covers subdomains, a file proof only its own host), then the
 // engagement scope filter when one is set. -> async (hosts) => { allowed, dropped }
-function ownedFilter(scopeFilter) {
+function ownedFilter(scopeFilter, eng) {
   return async (hosts) => {
     const own = require("./lib/governance/default-guard").defaultOwnership(), allowed = [], dropped = [];
     for (const h of hosts) ((await own.check(h)).allow ? allowed : dropped).push(h);
+    if (eng && dropped.length) require("./lib/governance/engagement-gate").auditOwnership(eng, { event: "ownership_filter", tool: "subrecon", allowedCount: allowed.length, dropped });
     if (!scopeFilter) return { allowed, dropped };
     const f = await scopeFilter(allowed);
     return { allowed: f.allowed, dropped: dropped.concat(f.dropped) };
