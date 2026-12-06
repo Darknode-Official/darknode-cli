@@ -25,6 +25,19 @@ other programs, scripts, aliases or AI agents on your own computer, and you rema
 responsible for those. Single header requests (`headers`) and certificate checks (`cert`)
 are ordinary web traffic and are not gated.
 
+### Known limits of the scanner guard
+
+The guard reads command lines. It is not a sandbox, and it misses four things:
+
+- **Scanners it does not know.** It holds only the programs it has a grammar for: nmap, nuclei, masscan, ffuf, gobuster, nikto and the rest listed in `lib/governance/shell-scan-guard.js`. It does not hold:
+  - a renamed or self-built scanner;
+  - a scan written inline, such as a Python or shell loop that opens connections.
+- **Scanners it cannot see.** It does not see a scanner started from a script file, an alias or a shell function. When it sees a scanner but cannot read its targets, it refuses the command. That covers targets in a variable, in `$(...)`, piped in, or passed through xargs or docker.
+- **Where a verified name points.** Proof covers a domain name, not the addresses it resolves to. If you point a verified name at an address you do not own, a scan of that name reaches that address.
+- **What a tool does on its own.** Some tools load extra code that can send requests to hosts the command line does not name:
+  - nmap script files, script-argument files and data directories are refused, and `NMAPDIR` is cleared. nmap still looks up a script or category name in `~/.nmap/scripts` before its installed scripts. If it finds the name nowhere else, it also looks in a `scripts` folder in the current directory.
+  - nuclei templates (`-t`) and similar plugins can also send requests to hosts the command line does not name.
+
 ## Ground rules
 
 - **Ownership first.** Prove you own a target before any active testing.
