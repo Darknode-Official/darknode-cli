@@ -10,6 +10,9 @@
 // never leaks into anything we spawn (engines, shell commands, a nested nexus) —
 // an inherited flag made a nested nexus's /restart exit with no supervisor to respawn it.
 const NEXUS_SUPERVISED = process.env.NEXUS_SUPERVISED === "1"; delete process.env.NEXUS_SUPERVISED;
+// NMAPDIR makes nmap load its scripts and data files from a folder of the caller's choosing, which
+// the scan gate cannot check (lib/governance/default-guard.js). Nothing Darknode starts inherits it.
+delete process.env.NMAPDIR;
 const net = require("net");
 const tls = require("tls");
 const http = require("http");

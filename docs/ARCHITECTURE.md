@@ -139,7 +139,7 @@ Activated by `DARKNODE_ENGAGEMENT=<id>` (`darknode.js:816-829`).
   in/out-of-scope assets, permitted action classes, testing window, emergency
   contact (`:8-12`). **Attesting party:** `signature` is **Ed25519 over
   canonical(record)** by a trusted-authorizer key; the gate only verifies, never
-  signs (`:11-13`). Action classes: `["recon","scan","vuln-scan","exploit"]`
+  signs (`:11-13`). Action classes: `["recon","scan","vuln-scan"]`
   (`:16-21`). Targets: `parseTarget`/`parseScopeEntry` canonicalise IPv4
   obfuscation and IDN via the WHATWG URL parser (`:30-41,70-72`); `MIN_CIDR_BITS=16`
   rejects over-broad ranges (`:22`). Everything **fails closed** (`:4-5`).
@@ -242,8 +242,8 @@ secret detection, `deps.js`/`envaudit.js`/`git-security.js` over real repo files
 and `report-generator.js` /
 `compliance.js` verifiable artifacts (hash + optional HMAC).
 
-**Reference/knowledge (data + guidance, no live action):** `ctf-helper.js`, `threat-model.js` (STRIDE), and the offline catalogs
-(`methodologies`, `security-kb`, `threat-intel-data`, `cve-lookup`,
+**Reference/knowledge (data + guidance, no live action):** `threat-model.js` (STRIDE), and the offline catalogs
+(`threat-intel-data`, `cve-lookup`,
 `cloud-security`, `incident-response`, `forensics`, `compliance-data`).
 
 **Isolation gap (noted, not yet closed):** there is no sandbox/VM for
@@ -262,7 +262,8 @@ Measured 2026-10-04:
   `codestats.js`, `deps.js`, `envaudit.js`. Security: `ctf-helper.js`, `vuln-scanner.js`, `nmap-parser.js`,
   `git-security.js`, `report-generator.js`, `threat-model.js`,
   `incident-response.js`, `methodologies.js`, `security-kb.js`,
-  `threat-intel-data.js`.
+  `threat-intel-data.js`. (Removed since, when Darknode became defence-only in December 2026:
+  `methodologies.js`, `security-kb.js`, `ctf-helper.js`.)
 - `lib/governance/` — `policy.js`, `security.js`, `guardrails.js` (in `lib/nexus/`),
   `authorization.js`, `engagement-gate.js`, `authz-cli.js`, `audit-log.js`,
   `compliance.js`, `compliance-data.js`, `rbac.js`, `reporting.js`, `identity.js`,

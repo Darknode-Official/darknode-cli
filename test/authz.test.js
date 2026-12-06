@@ -97,7 +97,8 @@ eq("excluded ip inside allowed cidr", ev(env, ["203.0.113.9"]).code, "OUT_OF_SCO
 eq("range containing an excluded ip denied", ev(env, ["203.0.113.8/29"]).code, "OUT_OF_SCOPE_EXCLUDED");
 eq("obfuscated IP cannot dodge the match", ev(env, ["0xcb007109"]).code, "OUT_OF_SCOPE_EXCLUDED"); // 203.0.113.9
 eq("IPv6 refused (v1)", ev(env, ["::1"]).code, "BAD_TARGET");
-eq("class not permitted", ev(env, ["app.example.com"], { class: "exploit" }).code, "CLASS_NOT_PERMITTED");
+eq("class not permitted", ev(env, ["app.example.com"], { class: "vuln-scan" }).code, "CLASS_NOT_PERMITTED");
+eq("exploit is not a class", ev(env, ["app.example.com"], { class: "exploit" }).code, "UNKNOWN_CLASS");
 eq("unknown class", ev(env, ["app.example.com"], { class: "yolo" }).code, "UNKNOWN_CLASS");
 eq("no target", ev(env, []).code, "NO_TARGET");
 eq("before window", ev(env, ["app.example.com"], { now: new Date("2026-09-29T23:59:59Z") }).code, "BEFORE_WINDOW");

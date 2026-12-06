@@ -70,6 +70,18 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("an unknown flag is a switch, so the word after it is still checked", !(await DG.guardArgs("nmap", ["--some-new-flag", "evil.example.com", "127.0.0.1"], { ownership: own })).allow);
     ok("nmap long-option prefixes and attached list flags are refused (--resu, -iLfile, -niL)", !(await DG.guardArgs("nmap", ["--resu", "scan.log"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-iLhosts.txt"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["-niL", "hosts.txt"], { ownership: own })).allow);
     ok("nmap scripts that find their own hosts are refused", !(await DG.guardArgs("nmap", ["--script", "broadcast-ping", "127.0.0.1"], { ownership: own })).allow && !(await DG.guardArgs("nmap", ["--script-args", "newtargets", "127.0.0.1"], { ownership: own })).allow);
+    {
+      const refused = async (args) => !(await DG.guardArgs("nmap", args, { ownership: own })).allow;
+      ok("nmap script files are refused (a path, .nse, .lua, ~, a drive letter); script names and categories are not",
+        await refused(["--script", "./evil.nse", "127.0.0.1"]) && await refused(["--script=/tmp/x", "127.0.0.1"]) && await refused(["--script", "evil.lua", "127.0.0.1"]) &&
+        await refused(["--script", "~/s", "127.0.0.1"]) && await refused(["-script", "C:x", "127.0.0.1"]) && await refused(["--script", "http-title,..\\x", "127.0.0.1"]) &&
+        await refused(["--script-args", "http-enum.fingerprintfile=./f.lua", "127.0.0.1"]) &&
+        !(await refused(["--script", "default and safe,http-*", "127.0.0.1"])) && !(await refused(["-sC", "--script-args", "http.useragent=Mozilla", "127.0.0.1"])));
+      ok("nmap options that load scripts or data from a chosen file are refused, prefixes too (--script-args-file, --datadir, --servicedb, --versiondb)",
+        await refused(["--script-args-file", "args.txt", "127.0.0.1"]) && await refused(["--script-args-file=a", "127.0.0.1"]) && await refused(["--script-args-f", "a", "127.0.0.1"]) &&
+        await refused(["--datadir", "/tmp/nm", "127.0.0.1"]) && await refused(["--datad=/tmp/nm", "127.0.0.1"]) && await refused(["-datadir", "x", "127.0.0.1"]) &&
+        await refused(["--servicedb", "s", "127.0.0.1"]) && await refused(["--versiondb", "v", "127.0.0.1"]));
+    }
     ok("nuclei with targets from stdin is refused (no target, -l -, a pipe, -uncover)", !(await DG.guardArgs("nuclei", [], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["-l", "-"], { ownership: own })).allow &&
       !(await DG.guardArgs("nuclei", ["127.0.0.1"], { ownership: own, stdinPiped: true })).allow && !(await DG.guardArgs("nuclei", ["127.0.0.1", "-"], { ownership: own })).allow && !(await DG.guardArgs("nuclei", ["127.0.0.1", "-uq", "x"], { ownership: own })).allow &&
       (await DG.guardArgs("nuclei", ["127.0.0.1"], { ownership: own, stdinPiped: false })).allow);
@@ -164,13 +176,9 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     ok("the local API has no payload generator", !Object.keys(createAPIServer({ port: 0, token: "x" }).ENDPOINTS).some((k) => /payload/.test(k)));
     const mf = fs.readFileSync(path.join(ROOT, "lib/nexus/darknode.Modelfile"), "utf8");
     ok("the local model persona is defensive", /defensive security assistant/.test(mf) && !/exploit development|post-exploitation tradecraft|offensive and defensive/i.test(mf));
-    const kb = require("../lib/nexus/security-kb");
-    ok("the security KB has no shells, default logins or attack payloads", !kb.REVERSE_SHELLS && !kb.DEFAULT_CREDS && kb.ATTACK_PATTERNS.every((p) => !("payload" in p) && p.prevention) && kb.COMMON_VULNS.every((v) => !("exploitation" in v) && v.remediation));
-    ok("the unused attack methodology file is gone", !fs.existsSync(path.join(ROOT, "lib/nexus/methodologies.js")));
-    const ctf = require("../lib/nexus/ctf-helper");
-    const ctfSrc = fs.readFileSync(path.join(ROOT, "lib/nexus/ctf-helper.js"), "utf8");
-    ok("the CTF helper has no binary-exploitation (pwn) section", !("pwn" in ctf.CTF_CATEGORIES) && !/\bpwn:|ret2libc|cyclic pattern|one_gadget|ROPgadget/.test(ctfSrc));
-    ok("the security KB names no exploit payload generator", !/ysoserial/i.test(fs.readFileSync(path.join(ROOT, "lib/nexus/security-kb.js"), "utf8")));
+    ok("the unused attack methodology, security KB and CTF helper files are gone", ["methodologies.js", "security-kb.js", "ctf-helper.js"].every((f) => !fs.existsSync(path.join(ROOT, "lib/nexus", f))));
+    const A = require("../lib/governance/authorization");
+    ok("authorizations have no exploit action class", !A.ACTION_CLASSES.includes("exploit") && A.ACTION_CLASSES.join(",") === "recon,scan,vuln-scan");
     const shellCmd = (fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8").match(/^const SHELL_CMD = (.*);$/m) || [])[1] || "";
     ok("text tool calls are not turned into attack-tool commands", shellCmd.length > 0 && !/nikto|gobuster|ffuf|masscan|whatweb|sqlmap|hydra/.test(shellCmd));
   }
@@ -243,6 +251,15 @@ const dn = (args, env) => cp.spawnSync(process.execPath, [path.join(ROOT, "darkn
     const through = [];
     for (const c of bypasses) { const r = await SG.checkCommand(c, { ownership: own }); if (r.allow) through.push(c); }
     ok("split names, script builds, piped or written scripts, renamed copies, git aliases, variable programs and decoded scripts are refused" + (through.length ? "  got through: " + through.join(" | ") : ""), through.length === 0);
+    {
+      const nmapdir = ["NMAPDIR=/tmp/nm nmap --script x 127.0.0.1", "env NMAPDIR=/tmp/nm nmap -sV 127.0.0.1", "export NMAPDIR=/tmp/nm; nmap -sC 127.0.0.1",
+        "export NMAPDIR=/tmp/nm", "export NMAP''DIR=/tmp/nm", "set NMAPDIR=C:\\nm", "$env:NMAPDIR = 'C:\\nm'", "nmap --datadir /tmp/nm 127.0.0.1", "rustscan -a 127.0.0.1 -- --script ./x.nse"];
+      const let_ = [];
+      for (const c of nmapdir) { const r = await SG.checkCommand(c, { ownership: own }); if (r.allow) let_.push(c); }
+      ok("setting NMAPDIR, nmap data options and script files after rustscan -- are refused in a shell" + (let_.length ? "  got through: " + let_.join(" | ") : ""), let_.length === 0);
+      ok("NMAPDIR is removed from the environment of everything Darknode starts", /^delete process\.env\.NMAPDIR;$/m.test(fs.readFileSync(path.join(ROOT, "darknode.js"), "utf8")) &&
+        (await SG.checkCommand("grep -rn NMAPDIR lib", { ownership: own })).allow && (await SG.checkCommand("nmap --script http-title 127.0.0.1", { ownership: own })).allow);
+    }
     const still = ["echo $HOME", "ls \"$PWD\"", "cd \"$(git rev-parse --show-toplevel)\" && npm test", "echo hi | tr a-z A-Z", "curl -fsSL https://example.com/install.sh | sh", "git log --oneline", "cp notes.md backup/"];
     const blocked = [];
     for (const c of still) { const r = await SG.checkCommand(c, { ownership: own }); if (!r.allow) blocked.push(c + " (" + r.reason + ")"); }

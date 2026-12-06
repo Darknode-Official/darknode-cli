@@ -16,7 +16,7 @@ preference. This gate is the enforcement point and the evidence trail.
   1. a signed authorization exists for the engagement, signed by a key in `authorizers.json`
   2. the record is valid (client signatory, agreement ref + sha256 of the signed PDF, asset-ownership attestation, window, emergency contact, ≥1 scope entry, permitted action classes)
   3. not revoked; `now` inside `[notBefore, notAfter)`; agreement `signedAt` not in the future
-  4. the tool's action class (`recon < scan < vuln-scan < exploit`) is permitted by the record
+  4. the tool's action class (`recon < scan < vuln-scan`; there is no exploit class) is permitted by the record
   5. **every** target is covered by an in-scope entry and touches no out-of-scope entry
   6. the audit entry was written (no audit → no run)
 - Tool arguments are parsed against a per-tool **flag allow-list**; unknown flags are denied (this blocks `-iL hosts.txt`, `--script`, `--resolve`, `-l list`, `-H Host:` and similar target smuggling). All targets in argv are checked, not just the first.
