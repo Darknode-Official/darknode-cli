@@ -73,7 +73,7 @@ const evalT = (targets, extra) => A.evaluate(Object.assign({ envelope: env, trus
   ok("an IPv6 CIDR is not local", !DG.isLocalTarget("::1/0"));
   ok("http://evil.com\\@127.0.0.1 is evil.com (URL() reads \\ as /)", !DG.isLocalTarget("http://evil.com\\@127.0.0.1/") && new URL("http://evil.com\\@127.0.0.1/").hostname === "evil.com");
   ok("plain local targets still local", DG.isLocalTarget("http://localhost:3000/x") && DG.isLocalTarget("192.168.1.5"));
-  ok("guardActive refuses the /0 range without --authorized", !DG.guardActive("nmap", "127.0.0.1/0").allow);
+  ok("guardActive refuses the /0 range (it is not all on this machine)", !(await DG.guardActive("nmap", "127.0.0.1/0", { ownership: require("../lib/governance/ownership").createOwnership({ store: require("../lib/governance/ownership").memoryStore(), interfaces: {} }) })).allow);
 
   group("tool gates: the gate sees the command that runs");
   ok("write_stdin: the gate sees `input`, not a decoy `command`", TG.execCommand("write_stdin", { command: "ls", input: "rm -rf ~" }) === "rm -rf ~");
@@ -155,12 +155,14 @@ const evalT = (targets, extra) => A.evaluate(Object.assign({ envelope: env, trus
 
   {
     const DG = require("../lib/governance/default-guard");
-    const g = (c, a) => DG.guardArgs(c, a, {}).allow;
-    ok("default guard checks EVERY target: nmap 127.0.0.1 evil.com is refused", !g("nmap", ["127.0.0.1", "evil.com"]));
-    ok("default guard: nuclei localhost -u evil.com is refused", !g("nuclei", ["localhost", "-u", "evil.com"]));
-    ok("default guard: a comma list hiding a remote URL is refused", !g("nuclei", ["-u", "http://a.local/x,http://evil.com"]));
-    ok("default guard: port specs and output files are not targets", g("scan", ["127.0.0.1", "80,443"]) && g("nmap", ["10.0.0.5", "-p", "1-1000", "-oN", "out.txt"]));
-    ok("default guard: --authorized still allows a remote target", DG.guardArgs("nmap", ["127.0.0.1", "evil.com"], { authorized: true }).allow);
+    const OW = require("../lib/governance/ownership");
+    const ownership = OW.createOwnership({ store: OW.memoryStore(), interfaces: {} });
+    const g = async (c, a) => (await DG.guardArgs(c, a, { ownership })).allow;
+    ok("default guard checks EVERY target: nmap 127.0.0.1 evil.com is refused", !(await g("nmap", ["127.0.0.1", "evil.com"])));
+    ok("default guard: nuclei localhost -u evil.com is refused", !(await g("nuclei", ["localhost", "-u", "evil.com"])));
+    ok("default guard: a comma list hiding a remote URL is refused", !(await g("nuclei", ["-u", "http://localhost/x,http://evil.com"])));
+    ok("default guard: port specs and output files are not targets", (await g("scan", ["127.0.0.1", "80,443"])) && (await g("nmap", ["127.0.0.5", "-p", "1-1000", "-oN", "out.txt"])));
+    ok("default guard: --authorized is gone and does not allow a remote target", !(await DG.guardArgs("nmap", ["127.0.0.1", "evil.com", "--authorized"], { authorized: true, ownership })).allow);
   }
 
   fs.rmSync(T, { recursive: true, force: true });

@@ -1,8 +1,8 @@
 # Darknode CLI
 
 The terminal edition of Darknode — a single command that drives a full security
-toolkit and hosts **Nexus**, the AI coding agent. Recon, exploitation helpers,
-practice labs, governance, and an autonomous AI layer, all from your shell.
+toolkit and hosts **Nexus**, the AI coding agent. Defensive checks of systems you
+own, practice labs, governance, and an autonomous AI layer, all from your shell.
 
 ## Architecture
 
@@ -15,7 +15,7 @@ practice labs, governance, and an autonomous AI layer, all from your shell.
         +--> nexus ------> Nexus engine (lib/nexus) ---> Ollama (local) | Claude / API (cloud)
         |                    plan -> act -> observe, cost meter, /undo
         |
-        +--> toolkit ----> external tools: nmap · sqlmap · nuclei · ffuf · httpx ...
+        +--> toolkit ----> external tools: nmap · nuclei · ffuf · httpx ...
         |
         +--> governance -> identity · usage ledger · compliance bundle
         |
@@ -124,9 +124,18 @@ npm test
 
 ## Security
 
-The CLI can run external tools and, via Nexus, edit files and run commands. Use it
-only against systems you're authorized to test, and prefer the local `ollama` engine
-for sensitive code. Credentials are never stored in source.
+The CLI can run external tools and, via Nexus, edit files and run commands. Active
+scans (`scan`, `nmap`, `nuclei`, `fuzz`, `subrecon`) run only against this machine or
+a target you have proven you own: `darknode verify <domain>` shows a DNS TXT record or
+a `/.well-known/darknode-verify.txt` file to publish, then checks for it. Prefer the
+local `ollama` engine for sensitive code. Credentials are never stored in source.
+
+Darknode is for defending systems you own or are authorized to protect. It refuses to
+point its own scanners at targets you have not proven you own, and records every scan it
+runs or refuses in `~/.darknode/scan-log.jsonl` (`darknode scanlog`). It cannot stop you
+running other programs, scripts, aliases or AI agents on your own computer, and you remain
+responsible for those. Single header requests and certificate checks are ordinary web
+traffic and are not gated. See [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
 
 Users bring their own AI API keys. No AI runs on Darknode servers.
 

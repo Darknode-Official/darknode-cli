@@ -1,6 +1,6 @@
 "use strict";
 // Code-intel / radar audit (lib/nexus pipelines, code-radar, repo-map, codestats, smart-test,
-// ctf-helper, project-bootstrap, git-security): shell-free pipeline argv, symlink-loop and
+// project-bootstrap, git-security): shell-free pipeline argv, symlink-loop and
 // over-broad ignore in the radar walk, quadratic/exponential regexes, inherited-key lookups
 // ("constructor" as an extension/template/category), and generated Python tests that must parse.
 const fs = require("fs");
@@ -91,17 +91,6 @@ group("smart-test");
   fs.writeFileSync(path.join(d, "r.js"), "export async function load(path) {\n  return path;\n}\nconst go = async (x) => x;\n");
   generateTests("r.js", d);
   ok("js tests: real async fns still awaited", /await load\(/.test(fs.readFileSync(path.join(d, "r.test.js"), "utf8")));
-}
-
-group("ctf-helper");
-{
-  const c = require("../lib/nexus/ctf-helper");
-  ok("detectCiphers: octal check is not exponential", ms(() => c.detectCiphers("0".repeat(64) + " 1")) < 300);
-  const oct = (s) => c.detectCiphers(s).some((h) => /octal/i.test(h.name));
-  ok("detectCiphers: octal still detected", oct("110 145 154 154 157") && oct("110145154"));
-  ok("detectCiphers: a lone single digit is not octal", !oct("110 145 1"));
-  let r = null; try { r = c.suggestApproach("constructor"); } catch (_) {}
-  ok("suggestApproach('constructor') does not crash", r && Array.isArray(r.recommendedSteps));
 }
 
 group("project-bootstrap");

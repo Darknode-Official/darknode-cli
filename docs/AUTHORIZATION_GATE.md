@@ -10,12 +10,13 @@ preference. This gate is the enforcement point and the evidence trail.
 `DARKNODE_ENGAGEMENT=<id>` puts `darknode` in **engagement mode**. In that mode:
 
 - Only tools in the gated registry run (`engagement-gate.js` `TOOLS`): `scan headers cert dns whois ipinfo subs subrecon fuzz nmap nuclei`.
-  Everything else that touches the network or spawns things (`nexus`, `api`, `serve`, `listen`, `git`, `setup`, the interactive menu, `darknode-legacy.js`) is refused. Offline helpers (hash, encode, cheat sheets…) still work. It is an allow-list.
+  Everything else that touches the network or spawns things (`nexus`, `api`, `serve`, `git`, `setup`, the interactive menu) is refused. Offline helpers (hash, encode, cheat sheets…) still work. It is an allow-list.
+- Proof of ownership still applies: every target of an active command (`scan nmap nuclei fuzz subrecon`) must be this machine or a domain verified with `darknode verify` (`default-guard.js`, `ownership.js`). A signed engagement adds the checks below on top; it never replaces that proof. Ownership refusals are written to the engagement's audit log (`event: ownership_refused`; `audit-unscoped.jsonl` for an unknown engagement), and every scan allowed or refused also goes to the local scan log (`~/.darknode/scan-log.jsonl`, `darknode scanlog`).
 - Before each run the gate checks, and **denies on any failure**:
   1. a signed authorization exists for the engagement, signed by a key in `authorizers.json`
   2. the record is valid (client signatory, agreement ref + sha256 of the signed PDF, asset-ownership attestation, window, emergency contact, ≥1 scope entry, permitted action classes)
   3. not revoked; `now` inside `[notBefore, notAfter)`; agreement `signedAt` not in the future
-  4. the tool's action class (`recon < scan < vuln-scan < exploit`) is permitted by the record
+  4. the tool's action class (`recon < scan < vuln-scan`; there is no exploit class) is permitted by the record
   5. **every** target is covered by an in-scope entry and touches no out-of-scope entry
   6. the audit entry was written (no audit → no run)
 - Tool arguments are parsed against a per-tool **flag allow-list**; unknown flags are denied (this blocks `-iL hosts.txt`, `--script`, `--resolve`, `-l list`, `-H Host:` and similar target smuggling). All targets in argv are checked, not just the first.

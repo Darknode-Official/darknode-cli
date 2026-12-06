@@ -9,9 +9,13 @@ affected version. We aim to acknowledge reports promptly and coordinate disclosu
 
 ## Responsible use
 
-Darknode is offensive-security tooling — only use it against systems you own or
-are explicitly authorized to test. The full ethics and ground rules are in
-[RESPONSIBLE_USE.md](RESPONSIBLE_USE.md).
+Darknode is for defending systems you own or are authorized to protect. Its active scans
+run only against this machine or targets you have proven you own (`darknode verify <domain>`),
+and every scan it runs or refuses is recorded in `~/.darknode/scan-log.jsonl`
+(`darknode scanlog`). It cannot stop you running other programs, scripts, aliases or AI
+agents on your own computer; you remain responsible for those. Single header requests and
+certificate checks are ordinary web traffic and are not gated. The full ground rules are in
+[docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
 
 ## Scope
 

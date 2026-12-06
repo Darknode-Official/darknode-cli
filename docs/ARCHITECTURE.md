@@ -12,11 +12,8 @@ Node program: a single-file **host** plus **extracted pure libraries**.
 - **Product name:** Nexus. **Package:** `darknode-cli` (v2.46.1). **Bins:**
   `darknode` and `nexus`, both → `darknode.js` (`package.json` `bin`).
 - **Active entry point:** `darknode.js` (`package.json` `main`), ~4200 lines.
-- **Legacy:** `darknode-legacy.js` is the pre-extraction security console. It is
-  **not** the active runtime; it is retained only in `package.json` `files[]`.
-  Do not reason about current behaviour from it. (It still carries a stale
-  `darknode-b4194` Firebase project id at `darknode-legacy.js:1063`; the live
-  project is `sentinel-b4194`, `darknode.js:1160`.)
+- **Legacy:** the pre-extraction console `darknode-legacy.js` was removed (it was
+  ungated and shipped the attack commands); `darknode.js` is the only entry.
 
 ## 1. Entry point & dispatch
 
@@ -40,10 +37,10 @@ Dispatch is two-stage:
    `usage()` (`:1122`).
 
 Top-level commands (branch → line): `scan` 834, `dns` 835, `whois` 836,
-`headers` 837, `cert` 838, `subs` 839, `nmap` 840, `nuclei` 841, `hashcat` 842,
+`headers` 837, `cert` 838, `subs` 839, `nmap` 840, `nuclei` 841,
 `subrecon` 843, `cve` 844, `fuzz` 845, `git` 846, `totp` 867, `hash` 868,
-`lab` 869, `update` 870, `payloads` 875, `genpass` 876, `myip` 877, `ipinfo` 878,
-`hashfile` 879, `api` 880, `serve` 899, `listen` 900, `tools` 901, `setup` 902,
+`lab` 869, `update` 870, `genpass` 876, `myip` 877, `ipinfo` 878,
+`hashfile` 879, `api` 880, `serve` 899, `tools` 901, `setup` 902,
 `init` 903, `docs`/`doc`/`help` 904, `login` 905, `logout` 913, `whoami` 914,
 `policy` 915, `audit` 921, `report` 925, `savings` 936, `changelog` 948,
 `env` 958, `deps` 973, `stats`/`loc` 989, `guard` 1000, `capindex`/`capmap`/`caps`
@@ -112,7 +109,8 @@ The `local` engine (`lib/nexus/ollama.js`, `ollamaChat` `:75`) fans out three wa
 
 Model selection: `pickCoderModel` (`:148`) / `ensureCoderModel` (`:175`) auto-pulls
 `qwen2.5-coder` (`DEFAULT_CODER` `:163`); `ensureDarknodeModel` (`:202`) builds a
-persona from `lib/nexus/darknode.Modelfile`.
+persona from `lib/nexus/darknode.Modelfile` on top of `qwen2.5:7b-instruct`
+(Qwen2.5-7B-Instruct, Apache-2.0; Ollama pulls the weights).
 
 ## 4. Governance & safety
 
@@ -141,7 +139,7 @@ Activated by `DARKNODE_ENGAGEMENT=<id>` (`darknode.js:816-829`).
   in/out-of-scope assets, permitted action classes, testing window, emergency
   contact (`:8-12`). **Attesting party:** `signature` is **Ed25519 over
   canonical(record)** by a trusted-authorizer key; the gate only verifies, never
-  signs (`:11-13`). Action classes: `["recon","scan","vuln-scan","exploit"]`
+  signs (`:11-13`). Action classes: `["recon","scan","vuln-scan"]`
   (`:16-21`). Targets: `parseTarget`/`parseScopeEntry` canonicalise IPv4
   obfuscation and IDN via the WHATWG URL parser (`:30-41,70-72`); `MIN_CIDR_BITS=16`
   rejects over-broad ranges (`:22`). Everything **fails closed** (`:4-5`).
@@ -162,14 +160,34 @@ TUI loop re-implements the same composition inline (§5) rather than calling it 
 a consolidation opportunity tracked under NX-002.
 
 ### 4d. Default-posture guard (always on at the CLI verb layer)
-`lib/governance/default-guard.js`. Outside engagement mode, active-interaction
-verbs (`scan`, `nmap`, `nuclei`, `fuzz`) are refused against a **non-local**
-target unless the operator passes `--authorized` / `DARKNODE_AUTHORIZED=1`.
-Local/private targets (loopback, RFC1918, link-local, CGNAT, `*.local` /
-`*.internal` / `*.test` …) run freely; passive recon (`dns`, `whois`, `cert`,
-`headers`, `subs`) is never blocked here. Wired at the top of `cliRun`
-(`darknode.js:832`), it fails the command with exit 2 before any network touch.
-Engagement mode bypasses it in favour of the stronger signed gate (§4b).
+`lib/governance/default-guard.js` + `ownership.js`. Active verbs (`scan`, `nmap`,
+`nuclei`, `fuzz`, `subrecon`) run only when **every** target is this machine
+(loopback, its own addresses, its own VM/container networks) or covered by a proof
+of ownership from `darknode verify <domain>` (DNS TXT, covering subdomains, or a
+`/.well-known/darknode-verify.txt` file, covering that host; stored in
+`~/.darknode/ownership.json`, which is not trusted as proof: the record or file is
+looked up again live before each scan, reused for 10 minutes). An IP address that is not
+this machine is refused, even one a verified domain points at, and anything ending in
+`/<bits>` is a range that runs only when all of it is on this machine. Every bare argument and every flag value that names a
+host (`nmap -D/-S/-sI/--proxies`, `nuclei -u/-proxy`) is a target; an unknown flag is
+taken as a switch, so the word after it is checked too. Target lists, stdin and
+discovery (`nmap -iL/-iR/--resume`, broadcast/target scripts, `nuclei -l/-uncover`, a
+piped stdin or no target for nuclei) are refused. There is no flag that skips it. Passive recon (`dns`, `whois`, `cert`,
+`headers`, `subs`) is never blocked here. Wired at the top of `cli()` in
+`darknode.js`, before engagement mode, so it fails the command with exit 2 before
+any network touch; engagement mode's signed gate (§4b) is an extra layer on top, and
+in engagement mode each ownership refusal is written to the engagement audit log.
+**Scan log** (`lib/governance/scan-log.js`): every scan Darknode runs or refuses is one
+JSON line in `~/.darknode/scan-log.jsonl` (`$DARKNODE_HOME`; mode 600; capped at about
+1 MB, newest lines kept): `{ time, kind, target, decision, scope?/domain? | reason?, entry }`.
+Written by `scanners.js` (scan, quickscan, fuzz), `shell-scan-guard.js` (`shell:<program>`
+from run_command, agent tools, ACP, `!`, `/watch`) and `cli()` (nmap, nuclei, subrecon).
+Only targets are logged, never the command line; a failed write never changes the decision.
+`darknode scanlog [n]` reads it. Limit: the gate keeps Darknode from being the attack tool;
+it cannot stop programs, scripts, aliases or AI agents the user runs outside Darknode.
+`headers` and `cert` stay ungated because each is a single request (`headers` never follows
+a redirect); `test/scan-log.test.js` holds both to one request per call.
+`isLocalTarget()` stays in the same file for SSRF protection in the fetch tools.
 
 ## 5. Tool surface & the pre-exec gate
 
@@ -218,17 +236,15 @@ inline composite gate fires: plan-mode block (`:2952`), permission allow-list
 ## 8. Security capabilities — real vs. reference
 **Real (live network/host actions):** port scan (real TCP + banner, `darknode.js:102`,
 `quickScan` `:3036`), DNS/whois/headers/cert/subs/subrecon, HTTP fuzzing (`:203`),
-external `nmap`/`nuclei`/`hashcat` orchestration (gate's `runExternal`
+external `nmap`/`nuclei` orchestration (gate's `runExternal`
 `engagement-gate.js:209`), `vuln-scanner.js` (real https/tls/dns), `scanSecrets`
 secret detection, `deps.js`/`envaudit.js`/`git-security.js` over real repo files,
-the HYDRA `pentest-engine.js` (real exec), and `report-generator.js` /
+and `report-generator.js` /
 `compliance.js` verifiable artifacts (hash + optional HMAC).
 
-**Reference/knowledge (data + guidance, no live action):** `attack-planner.js`,
-`ctf-helper.js`, `threat-model.js` (STRIDE), and the offline catalogs
-(`methodologies`, `security-kb`, `threat-intel-data`, `exploit-db`, `cve-lookup`,
-`protocols-data`, `ad-attacks`, `cloud-security`, `wireless-iot`,
-`incident-response`, `forensics`, `compliance-data`).
+**Reference/knowledge (data + guidance, no live action):** `threat-model.js` (STRIDE), and the offline catalogs
+(`threat-intel-data`, `cve-lookup`,
+`cloud-security`, `incident-response`, `forensics`, `compliance-data`).
 
 **Isolation gap (noted, not yet closed):** there is no sandbox/VM for
 `run_command` beyond the `lab` Docker helper (binds containers to `127.0.0.1`,
@@ -243,11 +259,11 @@ Measured 2026-10-04:
   `mcp-catalog.js`, `pipelines.js`, `project-bootstrap.js`, `dashboard.js`,
   `api-server.js`, `changelog.js`. Code-intel: `capindex.js`, `code-radar.js`,
   `code-review-auto.js`, `code-diff-explain.js`, `review.js`, `smart-test.js`,
-  `codestats.js`, `deps.js`, `envaudit.js`. Security: `pentest-engine.js`,
-  `attack-planner.js`, `ctf-helper.js`, `vuln-scanner.js`, `nmap-parser.js`,
+  `codestats.js`, `deps.js`, `envaudit.js`. Security: `ctf-helper.js`, `vuln-scanner.js`, `nmap-parser.js`,
   `git-security.js`, `report-generator.js`, `threat-model.js`,
   `incident-response.js`, `methodologies.js`, `security-kb.js`,
-  `threat-intel-data.js`.
+  `threat-intel-data.js`. (Removed since, when Darknode became defence-only in December 2026:
+  `methodologies.js`, `security-kb.js`, `ctf-helper.js`.)
 - `lib/governance/` — `policy.js`, `security.js`, `guardrails.js` (in `lib/nexus/`),
   `authorization.js`, `engagement-gate.js`, `authz-cli.js`, `audit-log.js`,
   `compliance.js`, `compliance-data.js`, `rbac.js`, `reporting.js`, `identity.js`,
