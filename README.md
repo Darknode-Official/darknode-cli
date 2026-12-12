@@ -1,8 +1,9 @@
 # Darknode CLI
 
-The terminal edition of Darknode — a single command that drives a full security
-toolkit and hosts **Nexus**, the AI coding agent. Defensive checks of systems you
-own, practice labs, governance, and an autonomous AI layer, all from your shell.
+The terminal edition of Darknode. Run Darknode's defensive checks on systems you own
+from your shell, and use **Nexus**, the coding agent that drives Claude Code, the
+Gemini CLI, Codex, OpenCode, Aider or local Ollama models from one interface. It also
+includes `darknode mcp` for MCP clients, practice labs and governance controls.
 
 ## Architecture
 
