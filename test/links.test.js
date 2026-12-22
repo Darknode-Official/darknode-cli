@@ -1,7 +1,9 @@
 "use strict";
 // Transcript link suite (lib/cli/links.js): detection, wrapped URLs, display
 // columns, and the shell-free opener.
-const { findLinks, openLink, trimUrl } = require("../lib/cli/links");
+const { findLinks, wrappedLinks, hyperlinkRow, hyperlinksOk, openLink, trimUrl } = require("../lib/cli/links");
+const { ansiWrap, setWrapMarks, MARK_RE, stripAnsi } = require("../lib/cli/tui-format");
+const { renderMd } = require("../lib/cli/md-render");
 
 let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) pass++; else { fail++; console.log("  \x1b[31mFAIL\x1b[0m " + name); } };
@@ -41,6 +43,42 @@ group("wrapped URLs");
   ok("links later in the document still found", z.some((x) => x.kind === "cve" && x.row === 2));
   eq("a short row ending in a URL is not joined to the next row", urls(["see https://example.com", "next"], 80), ["https://example.com"]);
   eq("code gutter is skipped on the continuation row", urls(["│ curl https://example.com/aaaaa", "│ bbbb/c"], 32), ["https://example.com/aaaaabbbb/c", "https://example.com/aaaaabbbb/c"]);
+}
+
+group("links cut over several rows (mouse off)");
+{
+  const URL96 = "https://claude.ai/artifact/96PzVqxXbBooD8DhWDpeg9";
+  const said = "Open the link (" + URL96 + ") again, or find it in the list";
+  const plain = ansiWrap(said, 63);
+  setWrapMarks(true);
+  const rows = ansiWrap(said, 63), z = wrappedLinks(rows);
+  eq("the reported case: only the last character wraps", rows.map((r) => stripAnsi(r))[1].slice(0, 3), "9) ");
+  eq("both parts carry the whole address", z.map((x) => [x.row, x.c0, x.c1, x.url]), [[0, 15, 62, URL96], [1, 0, 0, URL96]]);
+  eq("marks add nothing visible", rows.map((r) => r.replace(MARK_RE, "")), plain);
+  const long = "https://example.com/" + "a1b2/".repeat(30) + "end";
+  const l = wrappedLinks(ansiWrap("x " + long, 40));
+  ok("a URL over many rows: every part is whole", l.length === ansiWrap("x " + long, 40).length && l.every((x) => x.url === long));
+  eq("cut inside the scheme", [...new Set(wrappedLinks(ansiWrap("ab https://example.com/abc", 6)).map((x) => x.url))], ["https://example.com/abc"]);
+  eq("dot at the edge belongs to the URL", [...new Set(wrappedLinks(ansiWrap("https://example.com/a", 16)).map((x) => x.url))], ["https://example.com/a"]);
+  eq("a URL that just fits is not joined to the next word", wrappedLinks(ansiWrap("see https://example.com/abc next words", 27)), []);
+  eq("a URL on one row is left to the terminal", wrappedLinks(ansiWrap("see https://example.com/abc", 60)), []);
+  eq("half a URL is never linked", wrappedLinks(ansiWrap("x " + long, 40).slice(0, 2)), []);
+  const box = rows.map((r) => "\x1b[36m│\x1b[0m " + r + " ".repeat(63 - stripAnsi(r).length) + " │");
+  eq("inside a framed card", wrappedLinks(box).map((x) => [x.row, x.c0, x.c1, x.url]), [[0, 17, 64, URL96], [1, 2, 2, URL96]]);
+  const C = {}; for (const k of ["bold", "underline", "gray", "cyan", "green", "red", "yellow", "italic", "inline", "mag", "dim", "strike"]) C[k] = (s) => "\x1b[1m" + s + "\x1b[0m";
+  for (const [name, md] of [["list", "- " + long], ["quote", "> " + long], ["code", "```\ncurl " + long + "\n```"], ["link", "[docs](" + long + ")"]]) {
+    const w = wrappedLinks([].concat(renderMd(md, 40, C)));
+    ok("markdown " + name, w.length > 1 && w.every((x) => x.url === long));
+  }
+  setWrapMarks(false);
+  ok("no marks outside the TUI", !ansiWrap(said, 63).join("").includes("[10;10"));
+
+  const h = hyperlinkRow("\x1b[4mab https://x.io/é\x1b[0m z", [{ c0: 3, c1: 16, url: "https://x.io/é/b" }]);
+  const m = /^\x1b\[4mab \x1b\]8;id=(nx\w+);https:\/\/x\.io\/%C3%A9\/b\x1b\\(.*?)\x1b\]8;;\x1b\\/.exec(h);
+  eq("OSC 8 covers just the link, target is ASCII", m && m[2], "https://x.io/é");
+  eq("same URL, same id", (hyperlinkRow("9", [{ c0: 0, c1: 0, url: "https://x.io/é/b" }]).match(/id=(\w+)/) || [])[1], m && m[1]);
+  eq("unsafe targets are not written", hyperlinkRow("abc", [{ c0: 0, c1: 2, url: "https://x.io/\x1b]0;x" }, { c0: 0, c1: 2, url: "file:///etc" }, { c0: 0, c1: 2, url: "https://x.io/" + "a".repeat(3000) }]).includes("\x1b]8;"), false);
+  eq("terminals", [{ TERM: "xterm-256color" }, { TERM: "linux" }, { TERM: "dumb" }, { TERM: "xterm", FORCE_HYPERLINK: "0" }].map(hyperlinksOk), [true, false, false, false]);
 }
 
 group("openLink");

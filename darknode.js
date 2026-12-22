@@ -58,7 +58,7 @@ const { frameDiff, wordHi, wordFlags } = require("./lib/cli/diff"); // terminal 
 const { loopDecision, clampRounds, loopPrompt } = require("./lib/nexus/loop"); // autonomous /loop controller (lib/loop.js)
 const { CMD_MAP } = require("./lib/cli/registry"); // data-driven command registry (lib/registry.js)
 const { renderMd } = require("./lib/cli/md-render");
-const { findLinks, openLink } = require("./lib/cli/links");
+const { findLinks, wrappedLinks, hyperlinkRow, hyperlinksOk, openLink } = require("./lib/cli/links");
 const Tail = require("./lib/cli/tool-tail"); // live tail of a running command under its tool card
 const Pager = require("./lib/cli/pager");
 const { noteText, addNote } = require("./lib/cli/notes");
@@ -66,7 +66,7 @@ const { getSnippet, saveBody, expandSnippet } = require("./lib/cli/snippets"); /
 const { expandAts } = require("./lib/cli/at-mentions"); // @path → inlined file contents (TUI + line mode)
 const Branches = require("./lib/cli/branches"); // /branch files: what is saved, what a switch restores
 const { conversationText, exportMarkdown } = require("./lib/cli/convo-text"); // /find: the whole conversation (with tool output) as searchable text // /pager: read a whole tool output in-place (less-style keys + search) // click a URL / CVE / GHSA / CWE in the transcript to open it // answer markdown: highlighted code, tables, quotes, links
-const { asText, sanitizeTerm, charWidth, strWidth, cutIdx, toolResultView, bootHeader, welcomeCard, idleHome, MARK_ORBIT, orbitGlyph, activityLabel, footerLine, helpLines, padRight: padRightV, ansiWrap, modelLabel, effortLabel, explainEngineError, fitWidth, wrapHelp } = require("./lib/cli/tui-format"); // pure TUI layout helpers (compact boot header + model/effort display names)
+const { asText, sanitizeTerm, charWidth, strWidth, cutIdx, toolResultView, bootHeader, welcomeCard, idleHome, MARK_ORBIT, orbitGlyph, activityLabel, footerLine, helpLines, padRight: padRightV, ansiWrap, setWrapMarks, MARK_RE, modelLabel, effortLabel, explainEngineError, fitWidth, wrapHelp } = require("./lib/cli/tui-format"); // pure TUI layout helpers (compact boot header + model/effort display names)
 const Composer = require("./lib/cli/composer"); // pure composer model + key dispatch + per-project history (lib/cli/composer.js)
 const Ask = require("./lib/cli/ask"); // pure renderer + key reducer for the model's ask_user multiple-choice prompt (lib/cli/ask.js)
 const CompactAnim = require("./lib/cli/compact-anim");
@@ -2749,6 +2749,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
   launch = launch || {}; // command-line flags for this launch only (never saved)
   return new Promise((resolve) => {
     const out = process.stdout, ESC = "\x1b";
+    setWrapMarks(true); const osc8 = hyperlinksOk(process.env);
     // Terminal-mode registry: every mode the TUI enables is recorded here so it
     // is always restored — on normal exit and, synchronously, on a hard crash.
     const term = Term.createRegistry({ fd: 1 });
@@ -3972,6 +3973,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         _thumbH = Math.max(1, Math.round((bodyRows * bodyRows) / lines.length));
         _thumbTop = Math.round((bodyRows - _thumbH) * (start / Math.max(1, lines.length - bodyRows)));
       }
+      // URLs wrapped over several rows; a few rows above and below the view are read too, so one cut by the screen edge still opens whole
+      const _ctx = Math.min(start, 30);
+      let wrapZones = wrappedLinks(lines.slice(start - _ctx, start).concat(view, lines.slice(start + bodyRows, start + bodyRows + 30)))
+        .map((z) => ({ row: z.row - _ctx + 1, c0: z.c0 + 2, c1: z.c1 + 2, kind: "link", url: z.url })).filter((z) => z.row >= 1 && z.row <= bodyRows);
       linkZones = mouseOn ? findLinks(view.slice(0, bodyRows).map((r) => stripA(clip(r || "", C - 2))), C - 2).map((z) => ({ row: z.row + 1, c0: z.c0 + 2, c1: z.c1 + 2, kind: "link", url: z.url })) : [];
       for (let i = 0; i < bodyRows; i++) {
         const _row = " " + clip(view[i] || "", C - 2);
@@ -3982,6 +3987,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (cardRows) {
         // ---- a full-width card (the model's ask_user question, or the /effort
         // slider) owns the bottom of the screen until the user picks (key loop).
+        for (const z of wrappedLinks(cardRows)) wrapZones.push({ row: frame.length + z.row + 1, c0: z.c0 + 1, c1: z.c1 + 1, kind: "link", url: z.url });
         for (const r of cardRows) frame.push(clip(r, C));
       } else {
       // ---- composer: two full-width horizontal rules (top & bottom) that run
@@ -4064,7 +4070,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       // menu (cost, savings & more) is the clickable "..." at the far right;
       // when open its buttons take over the row.
       {
-        clickZones = linkZones.slice();
+        clickZones = mouseOn ? wrapZones.concat(linkZones) : []; // first match wins: a wrapped URL beats a one-row guess
         const row = frame.length + 1; // 1-indexed screen row of the footer
         if (navOpen) {
           let col = 2, str = " ";
@@ -4080,6 +4086,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       }
       for (let i = 0; i < bottomMargin; i++) frame.push(""); // float the footer up off the terminal floor
       for (let i = 0; i < frame.length; i++) if (/[\x00-\x1a\x1c-\x1f\x7f-\x9f]|\x1b(?!\[[0-9;]*m)/.test(frame[i])) frame[i] = sanitizeTerm(frame[i]); // last line of defence: untrusted text that skipped ansiWrap can never move the cursor or clear the screen
+      for (let i = 0; i < frame.length; i++) if (frame[i].includes("\x1b[10;10")) frame[i] = frame[i].replace(MARK_RE, "");
+      if (osc8 && !mouseOn) for (const row of new Set(wrapZones.map((z) => z.row))) if (frame[row - 1]) frame[row - 1] = hyperlinkRow(frame[row - 1], wrapZones.filter((z) => z.row === row).map((z) => ({ c0: z.c0 - 1, c1: z.c1 - 1, url: z.url }))); // give the terminal the whole address of a wrapped link
       const b = frameDiff(lastLines, frame, ESC);
       lastLines = frame;
       // Park the real terminal cursor on the composer caret so it blinks natively.
