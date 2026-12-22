@@ -80,7 +80,7 @@ group("pricing");
   ok("claude-3-haiku is flagged unlisted", h3.known === false);
   eq("claude-3-5-haiku keeps its exact row", [priceOf("claude-3-5-haiku-20241022").label, priceOf("claude-3-5-haiku-20241022").in], ["Claude Haiku 3.5", 0.8]);
   eq("claude-sonnet-4-20250514 -> Sonnet 4", priceOf("claude-sonnet-4-20250514").label, "Claude Sonnet 4");
-  eq("bare alias stays newest and known", [priceOf("opus").label, priceOf("opus").known], ["Claude Opus 5.5", true]);
+  eq("bare alias stays newest and known", [priceOf("opus").label, priceOf("opus").known], ["Claude Opus 5.6", true]);
   eq("cost math: Opus 5.5 1M in + 1M out + 1M cache read", +costOf("claude-opus-5-5", { input: 1e6, output: 1e6, cacheRead: 1e6 }).toFixed(6), 24.2);
 }
 

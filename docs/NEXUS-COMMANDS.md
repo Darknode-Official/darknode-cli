@@ -351,7 +351,7 @@ Free local setup:
   /fallback <model>                auto-retry on a cheaper model when rate-limited
   /cowork <strong> <weak>          strong model codes; weak (cheaper Claude tier OR
                                    a free local model via ollama:<name>) does cheap work
-  Aliases: opus · sonnet · haiku (or full ids like claude-opus-5-5)
+  Aliases: opus · sonnet · haiku (or full ids like claude-opus-5-6)
 ```
 
 ### Saving cost (`/docs cost`)
