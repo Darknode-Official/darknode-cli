@@ -58,6 +58,8 @@ for (const [m, i, o] of [["opus", 4, 20], ["claude-opus-5-5", 4, 20], ["claude-o
   const o56 = P.priceOf("claude-opus-5-6");
   ok("opus 5.6 listed at 4/20, cache 5/8/0.20, fast 8/40", o56.known && o56.label === "Claude Opus 5.6" && o56.in === 4 && o56.out === 20 && o56.cw5 === 5 && o56.cw1h === 8 && o56.cr === 0.2 && P.priceOf("claude-opus-5-6", { fast: true }).out === 40);
   ok("bare opus alias is the newest, Opus 5.6", P.priceOf("opus").label === "Claude Opus 5.6");
+  const s56 = P.priceOf("claude-sonnet-5-6");
+  ok("sonnet 5.6 listed at 2/10, cache 2.5/4/0.10; bare sonnet is 5.6", s56.known && s56.in === 2 && s56.out === 10 && s56.cw5 === 2.5 && s56.cw1h === 4 && s56.cr === 0.1 && P.priceOf("sonnet").label === "Claude Sonnet 5.6");
   const o55 = P.priceOf("claude-opus-5-5[1m]");
   ok("opus 5.5 exact cache rates (5m 5, 1h 8, read 0.20)", o55.cw5 === 5 && o55.cw1h === 8 && o55.cr === 0.2 && o55.label === "Claude Opus 5.5" && o55.known);
   ok("sonnet 5.5 cache read 0.10, sonnet 5 cache read 0.20", P.priceOf("claude-sonnet-5-5").cr === 0.1 && P.priceOf("claude-sonnet-5").cr === 0.2);
@@ -3755,7 +3757,7 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     ok("list price: fable 16 + 2 + 40", Math.abs(r.cost - 58) < 1e-6);
     const oth = Object.fromEntries(r.others.map((o) => [o.label, o.cost]));
     ok("same tokens on opus 5.6: 8 + 2 + 20", Math.abs(oth["Claude Opus 5.6"] - 30) < 1e-6);
-    ok("compares every other family's latest model, never the one used, cheapest first", r.others.length === 4 && !("Claude Fable 5.2" in oth) && "Claude Sonnet 5.5" in oth && "Claude Haiku 5.5" in oth && r.others.every((o, i, a) => !i || a[i - 1].cost <= o.cost));
+    ok("compares every other family's latest model, never the one used, cheapest first", r.others.length === 4 && !("Claude Fable 5.2" in oth) && "Claude Sonnet 5.6" in oth && "Claude Haiku 5.5" in oth && r.others.every((o, i, a) => !i || a[i - 1].cost <= o.cost));
     ok("nothing measured = null", CH.spendReport({}) === null);
     const base = { cheap: true, engine: "claude", sid: "s", warm: true, ctxTok: 1e6, ttl: 3600000, from: "claude-opus-5-5", to: "claude-fable-5-2", pending: null, now: 1000 };
     const h = CH.switchHold(base);
