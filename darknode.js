@@ -3307,6 +3307,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // and re-render only live ones (the running turn, running tools, text still
     // revealing). WeakMap: dropped messages free their lines.
     const _msgCache = new WeakMap();
+    const _itemRows = require("./lib/cli/item-rows.js").createItemRows(); // the same memo per item, for the reply still being written
     let _pre = null; // settled-prefix lines reused while a turn runs (see bodyLines)
     const _scrollAnchor = { n: 0, cols: 0 };
     // Serialized size of a finished tool's input, memoized: re-stringifying every
@@ -3413,6 +3414,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         // each tool call with a status dot and a one-line result summary below it.
         { let prevType = "";
         for (let ii = 0; ii < (m.items || []).length; ii++) { const it = m.items[ii];
+          _fit(); // the rows before this item, so the ones kept for it are its own
+          const _ig = _g + "|" + (prevType ? 1 : 0), _kept = _ms === null ? _itemRows.get(it, _ig) : null; // only a live message needs this: a settled one is kept whole
+          if (_kept) { for (const x of _kept.lines) L.push(x); _fitFrom = L.length; prevType = _kept.prev; continue; }
+          const _itFrom = L.length;
           if (it.type === "text") {
             if (prevType) L.push("");
             const vis = it.full.slice(0, it.shown);
@@ -3501,6 +3506,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
             }
             prevType = "tool";
           }
+          if (_ms === null) { _fit(); _itemRows.keep(it, _ig, L.slice(_itFrom), prevType); }
         } }
         // live status line while this turn is running
         if (busy && m === cur()) {
