@@ -6091,7 +6091,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/title") {
         const a2 = (argstr || "").trim();
         if (a2.toLowerCase() === "off") { autoTitle = false; titleManual = false; saveSetting("autoTitle", false); sessionTitle = ""; idleTitle(); transcript.push({ role: "system", text: "auto tab-naming " + red("OFF") + " — the tab stays \"Nexus\"" + gray("  ·  saved") }); }
-        else if (a2.toLowerCase() === "on") { autoTitle = true; titleManual = false; titleAt = 0; saveSetting("autoTitle", true); maybeAutoTitle(true); transcript.push({ role: "system", text: "auto tab-naming " + green("ON") + " — the tab is named for this session's topic and refreshes as it evolves (small off-ledger model calls)" + gray("  ·  saved") }); }
+        else if (a2.toLowerCase() === "on") { autoTitle = true; titleManual = false; titleAt = 0; saveSetting("autoTitle", true); maybeAutoTitle(true); transcript.push({ role: "system", text: "auto tab-naming " + green("ON") + (cheapSide && engine === "claude" ? " — with /cheap on, the tab is named after the project folder" : " — the tab is named for this session's topic and refreshes as it evolves (small off-ledger model calls)") + gray("  ·  saved") }); }
         else if (a2) { sessionTitle = titleClean(a2).slice(0, 60); autoTitle = true; titleManual = true; idleTitle(); transcript.push({ role: "system", text: "tab pinned to: " + bold(sessionTitle) + gray("  ·  auto-refresh paused (/title on to resume)") }); }
         else { if (!transcript.some((m) => m.role === "user" && m.text && m.text.trim())) transcript.push({ role: "system", text: "nothing to name yet — send a message first, or use /title <name>" }); else { titleManual = false; transcript.push({ role: "system", text: gray("naming the tab…") }); genAiTitle(sessionDigest()).then((t) => { if (t) { sessionTitle = t; titleAt = transcript.filter((m) => m.role === "user" && m.text && m.text.trim()).length; if (!busy) idleTitle(); transcript.push({ role: "system", text: "tab named: " + bold(t) }); } else transcript.push({ role: "system", text: "couldn't generate a name — try /title <name>" }); render(); }).catch(() => {}); } }
         return;
@@ -6634,8 +6634,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // AI-named terminal tab (like Claude Code): the tab reads "Nexus" by default
     // and stays that way until the user sends a message — then a tiny, tool-free,
     // OFF-LEDGER model call renames it for the session's topic and refreshes the
-    // name every few turns so it tracks where the session actually goes. It never
-    // shows the folder name. The call stays off the cost ledger (never touches
+    // name every few turns so it tracks where the session actually goes. It
+    // shows the folder name only under /cheap, which skips that call. The call stays off the cost ledger (never touches
     // `sess`). A /title <name> pins a manual name (titleManual) and stops refresh.
     let sessionTitle = "", titleAt = 0, titleEpoch = 0, titleManual = false, autoTitle = S.autoTitle !== false;
     const titleClean = (s) => String(s || "").replace(/["'`*_#>]+/g, " ").replace(/^\s*(tab\s*name|title|name|session)\s*[:\-]\s*/i, "").replace(/\s+/g, " ").replace(/^[\s.:\-–—]+|[\s.:\-–—]+$/g, "").trim();
@@ -6650,12 +6650,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     };
     // /cheap: on the claude engine each title/recap call starts a whole Claude Code
     // session (its system prompt alone is thousands of tokens), so cheap mode names
-    // the tab from the request's own words and uses the extractive recap instead.
+    // the tab after the project folder and uses the extractive recap instead.
     let cheapSide = settingsStore.getSaved("cheapSide") === true;
-    const TITLE_SKIP = /^(the|a|an|and|or|to|of|in|on|for|with|my|me|i|it|this|that|is|are|be|can|could|would|you|please|pls|plz|make|do|just|some|so|now|also|then|keep|let|lets|help|want|need|go|ahead|hey|hi)$/i;
-    const localTitle = (digest) => { const first = (String(digest).match(/First request: ([^\n]*)/) || [])[1] || ""; const w = first.replace(/[^\p{L}\p{N}\s\/.-]+/gu, " ").split(/\s+/).filter((x) => x.length > 1 && !TITLE_SKIP.test(x) && !/^[\/@.]/.test(x)).slice(0, 4); return w.length >= 2 ? w.map((x) => x[0].toUpperCase() + x.slice(1)).join(" ") : ""; };
     const genAiTitle = async (digest) => {
-      if (cheapSide && engine === "claude") { impact.sideSkipped++; return localTitle(digest); }
+      if (cheapSide && engine === "claude") { impact.sideSkipped++; return base(cwd).replace(/[\x00-\x1f\x7f-\x9f]/g, ""); } // a folder name can hold escape codes
       const prompt =
         "Name this coding session for a terminal tab. Reply with ONLY the name.\n" +
         "Rules: 2 to 5 words, Title Case, specific and concrete — name the actual feature, file, tool, bug, or subject. " +
