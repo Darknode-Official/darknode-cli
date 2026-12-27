@@ -75,6 +75,7 @@ const TokCount = require("./lib/cli/tokcount"); // pure /tokens estimator — pr
 const Cheap = require("./lib/nexus/cheap"); // /cheap on the claude engine: launch flags, model-switch hold, measured spend
 const CacheWarm = require("./lib/cli/cachewarm"); // pure prompt-cache TTL countdown for the status chip + /warm (lib/cli/cachewarm.js)
 const Agents = require("./lib/cli/agents"); // pure renderer + key reducer for the Agents panel (live sub-agent list under the prompt bar) (lib/cli/agents.js)
+const { listPackages, safeName } = require("./lib/nexus/marketplace"); // /marketplace packages
 const { idleWatchdog, engineWaits } = require("./lib/nexus/engine-watchdog"); // engine hang guard: idle-based (ask_user no longer holds the engine open)
 const AskDefer = require("./lib/nexus/ask-defer"); // ask_user never blocks the engine: answer later, sent as the next prompt
 const { createAskServer } = require("./lib/nexus/ask-bridge"); // socket that lets external engines raise the real popup (lib/nexus/ask-bridge.js)
@@ -1112,11 +1113,11 @@ async function cliRun(args, gate) {
     const sub = (rest[0] || "").toLowerCase();
     const globalMp = path.join(os.homedir(), ".darknode", "marketplace");
     if (sub === "list" || sub === "ls" || !sub) {
-      try { const pkgs = fs.readdirSync(globalMp).filter((f) => f.endsWith(".json")).map((f) => { try { return JSON.parse(stripBom(fs.readFileSync(path.join(globalMp, f), "utf8"))); } catch (_) { return null; } }).filter(Boolean);
+      try { const pkgs = listPackages(globalMp);
       if (!pkgs.length) console.log("  " + gray("no marketplace packages installed"));
       else { h1("Installed packages"); pkgs.forEach((p) => console.log("  " + cyan((p.name || "?").padEnd(20)) + gray((p.type || "agent").padEnd(10)) + gray("v" + (p.version || "?")))); }
       } catch (_) { console.log("  " + gray("no marketplace packages installed")); }
-    } else console.log("  " + gray("usage: darknode marketplace [list|install|init]  — or use /marketplace in the TUI"));
+    } else console.log("  " + gray("usage: darknode marketplace list  — install, remove and init are in the TUI: /marketplace"));
   }
   else if (cmd === "cron") {
     const fs = require("fs"), path = require("path");
@@ -3659,7 +3660,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       "/guard": () => [["enforce", "block destructive commands"], ["warn", "warn but allow"], ["off", "no safety checks"]],
       "/sandbox": () => [["auto", "plan mode + untrusted repos (default)"], ["always", "every engine turn"], ["off", "never sandbox"]],
       "/acp": () => [["auto", "use ACP where the engine speaks it (default)"], ["off", "classic one-shot runs"]],
-      "/marketplace": () => [["list", "installed packages"], ["install", "install from path/URL"], ["remove", "uninstall a package"], ["init", "scaffold a publishable package"]],
+      "/marketplace": () => [["list", "installed packages"], ["install", "install from a local directory"], ["remove", "uninstall a package"], ["init", "scaffold a publishable package"]],
       "/cron": () => [["list", "show scheduled jobs"], ["add", "schedule a new job"], ["remove", "delete a job"], ["enable", "enable a job"], ["disable", "pause a job"], ["run", "run a job now"]],
       "/mcp": () => [["catalog", "browse available servers"], ["add", "connect a server"], ["remove", "disconnect a server"], ["connect", "reconnect all"]],
       "/mode": () => [["power", "most capable settings this model supports"], ["cost", "lowest spend"], ["speed", "fastest turns"], ["reset", "back to defaults"]],
@@ -6338,7 +6339,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const sub = (arg || "").toLowerCase();
         const mpDir = path.join(cwd, ".nexus", "marketplace");
         const globalMp = path.join(os.homedir(), ".darknode", "marketplace");
-        const loadPkgs = (dir) => { try { return fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => { try { return JSON.parse(stripBom(fs.readFileSync(path.join(dir, f), "utf8"))); } catch (_) { return null; } }).filter(Boolean); } catch (_) { return []; } };
         if (sub === "init" || sub === "publish") {
           const pkgPath = path.join(mpDir, "package.json");
           if (fs.existsSync(pkgPath)) transcript.push({ role: "system", text: "marketplace package already exists at .nexus/marketplace/package.json" });
@@ -6360,26 +6360,29 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
             if (fs.existsSync(path.join(src, "package.json"))) {
               try {
                 const pkg = JSON.parse(stripBom(fs.readFileSync(path.join(src, "package.json"), "utf8")));
-                const dest = path.join(globalMp, pkg.name || path.basename(src));
+                const id = pkg.name || path.basename(src);
+                if (!safeName(id)) throw new Error("the package name can only use letters, digits, dot, dash and underscore");
+                const dest = path.join(globalMp, id);
                 fs.mkdirSync(dest, { recursive: true });
-                for (const f of fs.readdirSync(src)) { fs.copyFileSync(path.join(src, f), path.join(dest, f)); }
+                fs.cpSync(src, dest, { recursive: true });
                 const cmdDir = path.join(cwd, ".nexus", "commands");
                 fs.mkdirSync(cmdDir, { recursive: true });
                 const ep = path.join(dest, pkg.entrypoint || "main.md");
-                if (fs.existsSync(ep)) { fs.copyFileSync(ep, path.join(cmdDir, (pkg.name || path.basename(src)) + ".md")); }
+                if (fs.existsSync(ep)) { fs.copyFileSync(ep, path.join(cmdDir, id + ".md")); }
                 transcript.push({ role: "system", text: green("installed ") + bold(pkg.name || name) + gray("  " + (pkg.type || "agent") + " · v" + (pkg.version || "?")) + "\n  → ~/.darknode/marketplace/" + (pkg.name || path.basename(src)) + "\n  → .nexus/commands/" + (pkg.name || path.basename(src)) + ".md" + gray(" (use as /" + (pkg.name || path.basename(src)) + ")") });
               } catch (e) { transcript.push({ role: "system", text: "install failed: " + e.message }); }
             } else transcript.push({ role: "system", text: "not found: " + src + "\n  point to a local directory with a package.json" });
           }
         }
         else if (sub === "list" || sub === "ls" || sub === "installed") {
-          const pkgs = loadPkgs(globalMp);
+          const pkgs = listPackages(globalMp);
           if (!pkgs.length) transcript.push({ role: "system", text: "no marketplace packages installed yet\n  /marketplace init  — create a publishable package from this project\n  /marketplace install <path>  — install from a local directory" });
           else transcript.push({ role: "system", text: bold("installed packages") + gray("  (" + pkgs.length + ")") + "\n" + pkgs.map((p) => "  " + cyan((p.name || "?").padEnd(20)) + gray((p.type || "agent").padEnd(10)) + gray("v" + (p.version || "?")) + (p.description ? gray("  " + p.description.slice(0, 40)) : "")).join("\n") });
         }
         else if (sub === "remove" || sub === "rm" || sub === "uninstall") {
           const name = argstr.split(/\s+/)[1];
           if (!name) transcript.push({ role: "system", text: "usage: /marketplace remove <name>" });
+          else if (!safeName(name)) transcript.push({ role: "system", text: "no package '" + name + "' installed" });
           else {
             const dest = path.join(globalMp, name);
             const cmdFile = path.join(cwd, ".nexus", "commands", name + ".md");

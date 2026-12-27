@@ -5,11 +5,20 @@ Copyright (c) 2026 Darknode-Official. All rights reserved.
 This software ("Nexus" / darknode-cli) is made available free of charge.
 
 YOU MAY:
-- Download and install the software (including from the npm registry).
+- Download and install the software from the channels Darknode-Official
+  publishes.
 - Run and use the software for any purpose, personal or commercial,
   free of charge.
+- Fork the official GitHub repository and modify the software there, only
+  to prepare and submit contributions to the official repository.
 
-YOU MAY NOT, without prior written permission from the copyright holder:
+By submitting a contribution you confirm that you have the right to do so,
+and you grant Darknode-Official a perpetual, worldwide, royalty-free,
+irrevocable license to use, modify, distribute and relicense it as part of
+its products.
+
+YOU MAY NOT, except as stated above or with prior written permission from
+the copyright holder:
 - Redistribute, republish, mirror, or re-upload the software or any
   portion of it (including to another package registry or repository).
 - Modify, adapt, translate, or create derivative works of the software.
