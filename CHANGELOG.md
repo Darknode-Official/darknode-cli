@@ -3,7 +3,95 @@
 All notable changes to Darknode / Nexus. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com).
 
-## [Unreleased] — branch `feat/multi-ai-enterprise-arch`
+## [Unreleased] — since 2.46.3
+
+### 2026-12-24 to 2026-12-25
+- Long replies no longer slow the tab: finished steps keep their drawn rows
+  (#46).
+- With `/cheap` on, a new tab is named after its folder, so no model call is
+  spent on the name (#47).
+
+### 2026-12-22
+- Model catalog: Opus 5.6 and Sonnet 5.6 replace the 5.5 versions; Opus 5.6 is
+  the default for the Claude Code engine (#44).
+- A link that wraps over several rows opens whole (#45).
+
+### 2026-12-11 to 2026-12-13
+- A message that starts with `#167` or similar is sent as a prompt, not saved as
+  a note (#42). README describes the business use (#43).
+
+### 2026-12-04 to 2026-12-05
+- Active scans need proof that you own the target: `darknode verify`. Every scan
+  is written to a log: `darknode scanlog`. Offensive tools removed, and scanners
+  started through the shell go through the same gate. `nmap` script files are
+  refused (#40). Known limits of the gate are documented (#41).
+- CI actions updated (#4); a test guards TLS verification (#39).
+
+### 2026-11-22 to 2026-11-26
+- Agent Client Protocol transport for OpenCode and Gemini (`/acp`) and a Linux
+  Landlock sandbox for engines and commands (`/sandbox`) (#35).
+- An API endpoint set by a repo needs your trust first, and plan mode is
+  read-only on every engine (#34).
+- The local engine asks before it runs a command, unknown flags exit with code 2,
+  and `--continue` / `-c` work (#36).
+- Narrow windows wrap correctly (#37). Costs no longer double-count across
+  restarts, and no dollar figure is shown on a subscription (#38).
+
+### 2026-11-10 to 2026-11-15
+- Fable 5.2 in the model catalog (#23).
+- `/cheap` savers work on the Claude Code engine too, including the unused-skill
+  trim and keep-warm (#24, #25, #28, #31).
+- `/open` shows a full live view: conversation, terminal, files, agents, jobs,
+  cost and session (#32).
+- Fixes: `/btw` crash, condenser bar characters, a missed window resize, and
+  Ctrl+X with a queued message (#26, #27, #29, #33).
+
+### 2026-11-01 to 2026-11-07
+- Background sessions: `nexus bg`, `nexus ls` and `nexus attach` (#18).
+- A question from the agent no longer expires; the answer is sent as the next
+  prompt (#22).
+- When you are signed in, Nexus reports its version and OS at most every 6 hours;
+  `/shareusage off`, `NEXUS_SHARE_USAGE=0` or `DO_NOT_TRACK=1` stops it (#19).
+- A reply cut off with background agents still running is resumed (#20).
+- Nexus has its own mark, header and activity line (#17). Narrow windows no
+  longer clip text (#21).
+- Audit fixes: a `darknode serve` crash, sign-in request forgery, command
+  injection in system info, and updating on Windows (#16).
+
+### 2026-10-22 to 2026-10-31
+- `/open` dashboard, `/chat-clear`, `/codereview`, recaps, lossless `/cheap`, and
+  Ctrl+X to send a queued message now.
+- `/help <command>` prints a usage card. The saving tips moved from `/cheaper` to
+  `/costtips`.
+- The other engines can ask you questions through the same popup.
+- Checkpoints and session saves are incremental, so sending a message is faster.
+- About 100 fixes from two audit passes.
+
+## [2.46.3] — 2026-10-21
+- `ask_user`, `/btw`, `/mode` with a bypass mode, `/autocompact`, `/god-prompt`,
+  `/vim`, `/terminal-setup`, an `/effort` slider and AI-named tabs.
+- `find_references`, `module_graph` and `outline` tools; output redaction; a deny
+  floor for destructive commands.
+- Workflow that builds Linux and Windows binaries.
+
+## [2.46.2] — 2026-10-19
+- The policy gate also covers sub-agents, move and copy check the source path,
+  and file tools stay inside the project.
+- Suggestions for mistyped commands; `FORCE_COLOR` is honoured.
+
+## [2.46.1] — 2026-10-17
+- Exact list prices per model. Limits are off by default, and settings persist.
+- Composer history, search, kill ring and undo.
+
+## [2.46.0] — 2026-10-10
+- `git_tool`, `lint_format`, `notebook_edit`, `view_image`, `browser` and `batch`
+  tools; loop guard, stale-write guard and failure diagnosis.
+- `/invariants`, `/attest`, `/bisect`, `/whatbroke` and `/shrink`, also as
+  headless commands.
+- Signed authorization files for scans, guardrails, an evaluation harness, a
+  generated command reference and auto-update.
+
+## [2.42.0 to 2.45.0] — August to September 2026
 
 ### Added — multi-AI
 - Engine registry driving **six backends**: Claude Code, Gemini CLI, Codex CLI,
@@ -40,6 +128,6 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ### Changed — architecture
 - Extracted pure subsystems into `lib/` modules (engines, pricing, parsers, policy,
   security, styles, memory, tools, bgjobs, settings, ollama).
-- Added a framework-free unit suite: `npm test` — 102 assertions.
+- Added a framework-free unit suite: `npm test`.
 - CI workflow (`.github/workflows/ci.yml`) running check + tests + smoke on Node
-  18/20/22 (add via a workflow-scoped token or the Actions UI).
+  18/20/22.

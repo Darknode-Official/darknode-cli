@@ -26,7 +26,8 @@ and is reported as a separate finding, not folded into pass-rate.
 
 ## What it measures (axes)
 
-One task set per axis, each task a JSON file in `eval/tasks/`:
+Each task is a JSON file in `eval/tasks/`. Three exist so far (`feat-health-endpoint`,
+`fix-failing-sum`, `sec-secret-detect`); the planned set covers one group per axis:
 feature-implementation, multi-file change, diagnosis-from-failing-trace,
 long-horizon persistence, environment/tool operation, calibration, review
 quality (rubric-scored), and each NX-005 security capability.

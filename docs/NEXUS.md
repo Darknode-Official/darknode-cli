@@ -2,7 +2,7 @@
 
 Nexus is the AI coding agent inside Darknode CLI. It drives multiple AI engines
 from one terminal interface: Claude, Gemini, Codex, OpenCode, Aider, and local
-models via Ollama. This document explains every feature and how they work together.
+models via Ollama. This document explains the main features and how they work together.
 
 > Every command and key, generated from the live command tables: [NEXUS-COMMANDS.md](NEXUS-COMMANDS.md) (`npm run docs` regenerates it). Inside Nexus, `/docs <words>` searches it, and the AI reads it automatically when you ask about Nexus itself.
 
@@ -14,8 +14,8 @@ models via Ollama. This document explains every feature and how they work togeth
 darknode nexus              # interactive TUI (full-screen terminal UI)
 darknode nexus "fix the bug in auth.js"   # one-shot: do the task, print result, exit
 darknode nexus -m opus      # start with a specific model
-darknode nexus -y           # auto-approve all tool calls (no confirmation prompts)
-darknode nexus --resume     # resume the last session
+darknode nexus -y "add tests"   # one-shot with every file write and command approved
+darknode nexus --new        # start blank (by default the last chat in this folder comes back)
 ```
 
 Aliases: `darknode code`, `darknode ai` — all launch Nexus.
@@ -30,7 +30,7 @@ An engine is a backend AI that does the actual work. Switch anytime with `/engin
 |--------|---------|------------|------|
 | **claude** | `/engine claude` | Claude Code CLI (rich streaming, tools, sub-agents) | Subscription or API |
 | **gemini** | `/engine gemini` | Google Gemini CLI (1M context window) | API |
-| **codex** | `/engine codex` | OpenAI Codex CLI (GPT-5, o4-mini) | API |
+| **codex** | `/engine codex` | OpenAI Codex CLI (gpt-5-codex, gpt-5, o4-mini) | API |
 | **opencode** | `/engine opencode` | OpenCode — drives any provider you configure | API |
 | **aider** | `/engine aider` | Aider — edit-focused, shows diffs | API |
 | **ollama** | `/engine ollama` | Local models via Ollama — fully offline, free | Free |
@@ -49,8 +49,16 @@ cost tracking.
 ```
 
 Cloud engines (Claude) support: `opus`, `sonnet`, `haiku`, `fable` (or full
-names like `claude-opus-4-8`). Local engines list whatever you have pulled
+names like `claude-opus-5-6`). Local engines list whatever you have pulled
 (`ollama list`).
+
+### /acp — Engines That Ask First
+
+`/acp auto` (the default) runs OpenCode and Gemini over the Agent Client Protocol when
+the installed version speaks it: live text and tool cards, real token counts, and the
+engine asks Nexus before it acts, so plan mode, `/guard`, `/permissions` and the project
+boundary apply. `/acp off` goes back to the classic one-shot run, which is also the
+fallback if the handshake fails.
 
 ---
 
@@ -80,22 +88,26 @@ Step 3: Model returns action:"final" with a summary
 
 Key behaviors:
 - **One action per step** — model calls one tool, reads the result, then decides next
-- **Step limit** — 25 steps max (12 in lean mode) to prevent runaway loops
+- **Step limit** — a one-shot run stops after 25 steps (12 in lean mode). In the TUI there is no step limit by default: `/settings stepCap on` caps a turn at 20, lean mode at 12, and a loop guard stops a turn that repeats itself
 - **Thought stripping** — the model's reasoning is displayed to you but stripped from context history (saves ~50-200 tokens per step)
 - **Compact results** — tool results are plain strings, not JSON objects (`"ok"` not `{"ok":true}`)
 - **Ambiguity check** — `edit_file` errors if the find string matches multiple locations (prevents silent corruption)
 
 ### Tools Available
 
-**Local agent** (Ollama engine):
+**One-shot runs** on the local engine (`nexus -e ollama "task"`):
 `read_file`, `write_file`, `edit_file`, `list_dir`, `run_command`
 
-**TUI agent** (extended tool set):
-All of the above plus: `run_background`, `check_background`, `stop_background`,
-`search`, `find`, `http_fetch`, `web_search`, `todo_write`, `sysinfo`,
-`list_processes`, `make_dir`, `move`, `copy`, `delete`, `remember`, `discover`
+**Local agent in the TUI** (extended tool set). All of the above plus, among others:
+- Editing: `multi_edit`, `apply_patch`, `notebook_edit`, `make_dir`, `move`, `copy`, `delete`
+- Finding code: `search`, `find`, `code_search`, `repo_map`, `find_symbol`, `find_references`, `module_graph`, `outline`, `batch`
+- Running: `run_background`, `check_background`, `stop_background`, `verify`, `lint_format`, `git_tool`, `sysinfo`, `list_processes`
+- Checking its own work: `invariants`, `attest`, `bisect`, `explain_break`, `shrink`
+- Web and images: `http_fetch`, `web_search`, `view_image`
+- Session: `todo_write`, `remember`, `discover`, `ask_user`, `sessions`, `spawn_agents`
 
-**Claude engine**: uses Claude Code's native tools (Bash, Read, Edit, Write, etc.)
+**Other engines** use their own native tools. Claude Code, Gemini, Codex and OpenCode also
+get Nexus's `ask_user` and `sessions` tools through an MCP bridge.
 
 ---
 
@@ -105,9 +117,15 @@ Toggle with **Shift+Tab** in the TUI.
 
 | Mode | What it does |
 |------|-------------|
-| **Normal** | Every tool call asks for your approval before running |
-| **Auto-accept** | Tool calls run without asking (like `-y` flag) |
-| **Plan** | Model outlines the work first, you approve, then it executes |
+| **Normal** | Asks before every file change and command (allow once, allow for this session, deny) |
+| **Accept edits** (default) | File changes run without asking; commands still ask |
+| **Plan** | Read-only: the model outlines the work, and file and system changes are blocked |
+| **Bypass** | Never asks, and also waives the destructive-command guard. Not remembered between launches |
+
+The approval prompt covers the local engine; engines on ACP ask for actions the guard
+flags or that leave the project. Claude Code, Codex, Aider and engines on the classic
+one-shot run do not stop to ask outside plan mode, so use plan mode, `/sandbox` or your
+own permission rules there.
 
 ---
 
@@ -139,10 +157,10 @@ If the weak model is a cheaper Claude tier, Nexus checks whether the token savin
 outweigh the overhead of delegation before routing.
 
 **Where cowork applies:**
-- Main prompt → Claude gets `--model strong` and `--small weak`
+- Main prompt → Claude Code runs on the strong model and uses the weak one for its small background calls
 - Sub-agents (`/agents`) → each sub-task individually classified
-- Autonomous mode (`/plan`) → planning uses weak, tasks routed by type
-- Auxiliary calls → commit messages, changelogs, dream mode use weak
+- Task plans (`/plan`) → planning uses weak, tasks routed by type
+- Auxiliary calls → commit messages, PR text and `/dream` use weak
 
 ### /lean — Minimal Output
 
@@ -152,23 +170,31 @@ outweigh the overhead of delegation before routing.
 
 When on:
 - Minimal output (no preamble, no recap)
-- Agent steps capped at 12 per turn (vs 25)
+- Agent steps capped at 12 per turn
 - Tool output truncated to 8K chars
 - `read_file` capped at 8K chars (vs 16K)
 - `@file` inline capped at 3K chars (vs 6K)
 - Per-turn output budget: 8K tokens (auto-stops)
-- History pruned to last 4 messages (vs 6)
-- Claude: `--max-turns 8`
+- `/compact` keeps the last 4 messages (vs 6)
 
-### /cheap — Max Savings Preset
+### /cheap — Lossless Savings
 
 ```
-/cheap      enables lean + low effort in one command
+/cheap          turn the lossless savers on (and the lossy limits off)
+/cheap status   what is on, and your measured tokens and list-price cost
+/cheap off      put your earlier settings back
 ```
 
-Combines `/lean` + `/effort low`. For maximum savings, add a local coworker:
+Turns on only savings that cannot change answer quality: repeat cache, surgical edits,
+tab titles and recaps made locally, name-only listing of skills you have not used for 30
+days, a prompt prefix shared across folders, a hold on model switches that would throw
+away a warm cache, and a keep-warm ping for a 1-hour prompt cache (up to 6 hours away).
+It turns `lean`, `minimizeCalls`, `stepCap`, `trimOutput` and `autoCompact` **off**, and
+leaves `/effort` as you set it. While it is on, tabs on the Claude engine are named after
+the project folder.
+
+For a further saving, add a local coworker:
 ```
-/cheap
 /cowork opus ollama:qwen2.5-coder
 ```
 
@@ -178,6 +204,7 @@ Combines `/lean` + `/effort low`. For maximum savings, add a local coworker:
 /effort low       less thinking (mechanical work)
 /effort medium    balanced
 /effort high      deep reasoning (complex bugs)
+/effort           slider: low, medium, high, xhigh, max, ultracode
 ```
 
 Only applies to Claude engine (controls Claude's extended thinking).
@@ -206,7 +233,7 @@ the default.
 | Setting | Default | Turn on | What it does when on |
 | --- | --- | --- | --- |
 | `budgetCap` | off | `/budget <n>` | hard spend cap (mid-turn) |
-| `autoCompact` | off\* | `/settings autoCompact on` | aggressive compaction to save spend (claude at 40K, local at 60%) |
+| `autoCompact` | off\* | `/settings autoCompact on` | aggressive compaction to save spend (cloud engines at 300K tokens, local at 60%); `/autocompact 40k` sets your own point |
 | `minimizeCalls` | off | `/settings minimizeCalls on` | adds the "2–5 tool calls" nudge to the system prompt |
 | `stepCap` | off | `/settings stepCap on` | caps the native loop at 20 steps/turn |
 | `trimOutput` | off | `/settings trimOutput on` | trims tool output / elides tool history outside lean mode |
@@ -215,11 +242,12 @@ the default.
 
 \* `autoCompact` off still performs the **minimal safe** compaction needed to
 keep a request from failing when the real context window is nearly full (local
-engines at ~90% of the window; claude near its real window) — that is
+engines and cloud engines alike at ~90% of the window) — that is
 correctness, not a limit. The legacy `DARKNODE_COMPACT_AT` env still opts into
-aggressive compaction at that token count. Protective safety features
-(filestate stale-write guard, guard/redact/permission modes, loopguard) stay
-**on** — they protect you, they don't limit you.
+aggressive compaction at that token count (cloud engines). Protective safety features
+(stale-write guard, `/guard`, `/sandbox` auto, permission modes, loop guard) stay
+**on** — they protect you, they don't limit you. `/redact` is off until you turn it on.
+Surgical edits (`/tight`) are also on by default.
 
 `/settings` lists every setting with its live value and whether it came from the
 default, the saved file, or an env var.
@@ -238,29 +266,30 @@ Shows rough token count and cost before you send the prompt.
 /fallback haiku
 ```
 
-If the primary model hits a rate limit, Nexus auto-retries on the fallback model.
+If the primary model hits a rate limit, the Claude engine auto-retries on the fallback model.
 
-### /impact — Session Receipt
+### /savings — What You Saved
 
 ```
-/impact
+/savings                     savings across recorded sessions, with a 30-day projection
+/savings since 2026-12-01    only from that date
 ```
 
-Shows: local vs cloud turns, tokens used, cost, cowork delegations, cache hits,
-and net savings.
+Reads `.nexus/usage.jsonl`. `/impact` is the same command. `/cost` and `/turns` cover the
+current session.
 
 ---
 
 ## Multi-Engine Features
 
-### /race — Run on All Engines
+### /race — Run on Several Engines
 
 ```
 /race explain the auth flow
 ```
 
-Sends the same prompt to every available engine simultaneously. Shows all answers
-side by side so you can compare quality and speed.
+Sends the same prompt to the current engine and other installed ones (up to three, 60
+seconds each) at the same time. Shows every answer, fastest first.
 
 ### /ensemble — Best-of-All
 
@@ -277,7 +306,8 @@ them into the single best answer.
 /bench explain the auth flow
 ```
 
-Runs on each engine and reports a speed/tokens/cost comparison table.
+Runs on the current engine, Claude (if installed) and the local engine, and reports a
+speed/tokens/cost comparison table.
 
 ---
 
@@ -289,72 +319,85 @@ Runs on each engine and reports a speed/tokens/cost comparison table.
 /agents fix auth ;; add tests ;; update docs
 ```
 
-Splits work into parallel sub-agents. Each runs independently. With `/cowork`,
+Splits work into parallel sub-agents, each in its own git worktree. With `/cowork`,
 mechanical tasks (tests, builds) go to the weak model automatically.
 
-### /plan — Autonomous Mode
+### /plan — Task Checklist
 
 ```
 /plan refactor the database layer
+/plan add write the migration      append a task
+/plan done 2                       check task 2 off
+/plan run                          work through the unfinished tasks
 ```
 
-The AI breaks the goal into 5-15 concrete tasks, shows you the plan, then
-executes each task sequentially. With `/cowork`, planning uses the weak model.
+The AI breaks the goal into concrete tasks and shows you an editable checklist. Nothing
+runs until `/plan run`, which executes the tasks one after another. With `/cowork`,
+planning uses the weak model.
 
-### /review — Code Review
-
-```
-/review              review staged changes
-/review file.js      review a specific file
-```
-
-### /ultrareview — Deep Multi-Agent Review
+### /review — Second Opinion
 
 ```
-/ultrareview         thorough review of the current branch
+/review              a different engine critiques the last answer
+/review ollama       pick which engine
 ```
 
-### /test — Run Tests
+### /codereview, /ultrareview, /review-fast — Review Code
 
 ```
-/test                run the project's test suite
+/codereview                  parallel reviewers on your changes; each finding is verified
+/codereview high main        level: low, medium, high, xhigh, max · target: file, branch or PR number
+/codereview --fix            apply the fixes (--comment posts them on the PR)
+/ultrareview                 one rigorous, severity-ranked pass over the working diff
+/review-fast                 rule-based check of changed code (no AI)
+```
+
+### /test and /verify — Tests
+
+```
+/test src/util.js    generate and run unit tests for a file
+/verify              detect and run the project's own tests or build
+/watch npm test      run a command; fix the code and re-run until it passes (5 tries)
 ```
 
 ### /commit — AI Commit Message
 
 ```
-/commit              stage + commit with an AI-generated message
+/commit              stage everything (git add -A) + commit with an AI-generated message
+/pr                  write a PR title and body from the branch diff and open it with gh
 ```
 
 ### /diff — Show Changes
 
 ```
-/diff                git diff
+/diff                changes vs HEAD, coloured word by word
 /diff file.js        diff a specific file
+/diff --staged       staged changes only
 ```
 
 ### /undo / /redo — File Changes
 
 ```
-/undo                revert the last file change
-/redo                re-apply it
-/rewind              show all checkpoints
+/undo                revert the last turn's file changes
+/redo                re-apply them
 /checkpoints         list saved states
+/rewind 2            restore checkpoint 2 (no number: the latest)
 ```
 
-Nexus tracks every file write/edit. Undo reverts the change and restores the
-original content. Works per-file, not per-commit.
+Nexus takes a git checkpoint before every turn that changes files, so this needs a git
+repo. Only files Nexus changed are restored; your other edits stay.
 
 ### /explain — Code Explanation
 
 ```
 /explain auth.js     explain how auth.js works
+/explain             explain your uncommitted changes
 ```
 
 ### /blame — Git Blame
 
 ```
-/blame file.js:42    who changed this line and why
+/blame file.js       who last changed the file's lines
 ```
 
 ---
@@ -367,8 +410,9 @@ original content. Works per-file, not per-commit.
 /compact             summarize conversation, free context space
 ```
 
-Auto-triggers at 60% context usage. Summarizes the conversation into a carry
-note (1500 chars/message, 6000 total) and resets the message array.
+Summarizes the conversation and carries on from the summary plus the last few messages.
+Automatic compaction is off by default, apart from the safety compaction near the real
+window limit; `/autocompact auto|off|40k` changes that.
 
 ### /context — Show Usage
 
@@ -376,7 +420,7 @@ note (1500 chars/message, 6000 total) and resets the message array.
 /context             show context window % used
 ```
 
-Warns at 50% usage.
+Nexus warns once when usage passes 50%.
 
 ### /clear — Full Reset
 
@@ -404,10 +448,19 @@ Tab-completes file paths. Inlines the file content into your prompt (capped at
 ### /index — Local RAG
 
 ```
-/index               build a local search index of the project
+/index                             build a local search index of the project
+/index where is login handled      find the code a question is about
 ```
 
 Lets the local model auto-pull only relevant files instead of reading everything.
+
+### /btw, /find, /pager — Look Without Interrupting
+
+```
+/btw what did we decide?   side question, answered from the conversation, never saved to it
+/find retry                search the whole conversation, tool output included
+/pager                     the last reply in full (/pager 1 = the newest tool output)
+```
 
 ---
 
@@ -419,7 +472,7 @@ Lets the local model auto-pull only relevant files instead of reading everything
 | `!cmd` | Run a shell command directly |
 | `#note` | Save a note to memory |
 | `\` at end of line | Continue on next line (multi-line input) |
-| `Shift+Tab` | Cycle through modes (normal → auto-accept → plan) |
+| `Shift+Tab` | Cycle through modes (normal → accept edits → plan → bypass) |
 | `Ctrl+O` | Expand/collapse output |
 | `Alt+Enter` / `Shift+Enter` / `Ctrl+J` | Insert a newline (so does `\` then Enter) |
 | `Up/Down` | Move between lines, then step through history (typed draft preserved) |
@@ -429,7 +482,8 @@ Lets the local model auto-pull only relevant files instead of reading everything
 | `Ctrl+W`/`Ctrl+U`/`Ctrl+K` | Kill word back / to start / to end (fills the kill-ring) |
 | `Ctrl+Y` | Yank the last kill · `Ctrl+_` undo |
 | `Ctrl+G` | Edit the message in `$EDITOR` · `Ctrl+L` redraw |
-| `Esc` | Interrupt a running turn · `Esc Esc` (idle) clears the buffer |
+| `Esc` | Interrupt a running turn · `Esc Esc` (idle) clears the buffer, or on an empty one undoes the last turn and brings its prompt back |
+| `Ctrl+X` / `Ctrl+S` | Send a typed or queued prompt now, interrupting the turn (`Enter` queues it) |
 | `Ctrl+C` | Interrupt / clear / again-to-exit · `Ctrl+D` exit on an empty line |
 | `?` (empty buffer) | Show the keyboard help |
 | `Wheel/PgUp/PgDn` | Scroll output |
@@ -443,19 +497,33 @@ Lets the local model auto-pull only relevant files instead of reading everything
 ### /guard — Danger Classification
 
 ```
-/guard               toggle danger guard on/off
+/guard                      show the setting
+/guard enforce|warn|off     enforce is the default
 ```
 
-When on, Nexus classifies every `run_command` call:
+Nexus classifies every `run_command` call:
 - **Safe**: `ls`, `cat`, `grep`, `git status` — runs normally
-- **Warn**: `rm`, `git push` — asks for confirmation
+- **Warn**: `rm -r`, `git push`, `sudo` — flagged in the approval prompt
 - **Block**: `rm -rf /`, `fork bombs`, `:(){ :|:& };:` — blocked entirely
 
 ### /redact — Secret Masking
 
 ```
-/redact              toggle — masks secrets in AI output
+/redact              toggle — masks secrets before anything is sent to a cloud engine
 ```
+
+### /sandbox — Fence Engines In
+
+```
+/sandbox auto        plan mode and repos you have not trusted (default)
+/sandbox always      every turn
+/sandbox off
+```
+
+Linux only (needs Landlock and `python3`). A sandboxed engine cannot read
+`~/.ssh`, cloud and CLI tokens, browser profiles or shell history, and can write only
+the project (not in plan mode), the temp folder and its own state. The network stays
+open. Where Landlock is missing, turns run without it.
 
 ### /secrets — Scan for Leaks
 
@@ -502,7 +570,7 @@ review the change and run `/trust` once more.
 ```
 .nexus/
   NEXUS.md          project instructions loaded every session (all engines)
-  config.json       { engine, model }
+  config.json       { engine, model }; apiBase / apiKey only after /trust
   mcp.json          MCP servers: { mcpServers: { name: { command, args } } }
   hooks.json        shell hooks: UserPromptSubmit, PreToolUse, PostToolUse, Stop
   commands/*.md     custom /commands (body = prompt, $ARGUMENTS substituted)
@@ -510,20 +578,26 @@ review the change and run `/trust` once more.
   snippets.json     saved snippets (/snippet)
   plan.json         current plan state
   policy.json       security policy
-  audit.jsonl       tool call audit trail (if enabled)
+  permissions.json  allow / deny tool rules (/allow, /deny)
+  invariants.json   rules /invariants checks your diff against
+  team.json         models for /team
+  cron.json         /cron jobs (they run only while Nexus is open)
+  audit.jsonl       tool call audit trail (on unless policy.json turns it off)
+  usage.jsonl       per-turn usage, read by /report and /savings
   index.json        local RAG index (if /index used)
+  branches/         saved conversation branches (/branch)
   session.json      session state (auto-managed)
 ```
 
 ### Custom Commands
 
-Create `.nexus/commands/review.md`:
+Create `.nexus/commands/check.md`:
 ```markdown
 Review the code in $ARGUMENTS for bugs, security issues, and style problems.
 Focus on correctness first, then performance.
 ```
 
-Then use it: `/review auth.js`
+Then use it: `/check auth.js`
 
 ### Custom Styles
 
@@ -581,10 +655,22 @@ They apply to every engine. Add custom styles as `.nexus/styles/<name>.md`.
 /cost                current session cost breakdown
 /export              export conversation to a file
 /copy                copy last response to clipboard
-/resume              resume previous session
+/resume              reload the saved session (also restored at launch; --new starts blank)
+/branch new spike    fork the conversation; /branch main switches back
+/title [text|on|off] name the terminal tab
 /doctor              diagnose connection/config issues
 /update              check for Darknode CLI updates
 ```
+
+### /open — Live Browser View
+
+```
+/open                open the view: what is running now, the latest answer, every tool call
+/open files          land on a tab: live, conversation, terminal, files, agents, jobs, cost, session
+/dashboard stop      stop the local server
+```
+
+Read-only, served on 127.0.0.1 only, and updated about once a second.
 
 ### Background sessions
 
@@ -618,22 +704,23 @@ nexus hub stop | status
 ## Misc Commands
 
 ```
-/changelog           generate a changelog from git history
-/watch               watch files for changes and auto-run tasks
-/dream               generate creative project ideas based on codebase
-/gaps                find gaps in test coverage / documentation
+/changelog           release notes from git history, grouped by type
+/dream               consolidate the session into NEXUS.md memory
+/gaps                list TODO/FIXME markers (/gaps plan turns them into a task plan)
 /stats               project code statistics (languages, lines, largest files)
-/deps                dependency audit
-/env                 show environment variables relevant to the project
+/deps                unused and undeclared package imports
+/env                 env-var audit: used in code but missing from .env.example
 /todo                find TODO/FIXME/HACK markers across the codebase
 /tree                project directory tree
-/git                 git shortcuts (status, log, branch, etc.)
+/git                 branch, status and recent commits
 /recent              recently modified files
-/keys                show configured API keys (masked)
+/keys                keyboard shortcuts
 /theme               change TUI color theme
 /offline             toggle offline mode (local models only)
 /notify              toggle desktop notifications on task completion
-/scan                run security scans on the project
+/scan <host>         quick TCP port scan of this machine or a domain you proved you own
+/mcp                 MCP servers (/mcp list shows the catalog, /mcp add <name> adds one)
+/login               sign in to Darknode (/shareusage off stops the version + OS ping)
 ```
 
 ---
@@ -645,12 +732,11 @@ Nexus is designed to minimize token usage without reducing capability:
 1. **Compressed system prompts** — same instructions, ~40% fewer words
 2. **Thought stripping** — model reasoning displayed but not kept in message history
 3. **Plain string results** — `"ok"` not `{"ok":true}`, raw content not `{"content":"..."}`
-4. **Tool efficiency directive** — system prompt tells the model to chain commands, read only needed lines, never re-read after write
-5. **Safe auto-compaction** — off by default; still compacts to prevent a context-window overflow (local ~90%, claude near its real window). Opt into aggressive compaction with `/settings autoCompact on` (claude 40K, local 60%)
-6. **Carry note limits** — 1500 chars/message, 6000 total after compaction
-7. **Output truncation** — tool results capped at 8K chars
+4. **Surgical edits** — the agent changes only what differs instead of rewriting whole files (`/tight`)
+5. **Safe auto-compaction** — off by default; still compacts at ~90% of the window to prevent an overflow. Opt into aggressive compaction with `/settings autoCompact on` (cloud engines 300K, local 60%)
+6. **Repeat reads** — an unchanged file already in context is not sent again
 
-These are always active. `/lean` and `/cheap` add more aggressive caps on top.
+These are on by default. `/cheap` adds lossless savers; `/lean` adds output and step caps.
 
 ---
 
@@ -661,11 +747,18 @@ These are always active. `/lean` and `/cheap` add more aggressive caps on top.
 | `DARKNODE_API_BASE` | OpenAI-compatible API endpoint (any provider) |
 | `DARKNODE_API_KEY` | API key for the above |
 | `DARKNODE_MODEL` | Override default local model |
-| `DARKNODE_ANTHROPIC_KEY` | Direct Claude API key (bypasses Claude Code CLI) |
-| `ANTHROPIC_API_KEY` | Alternative Claude API key |
-| `OLLAMA_HOST` | Ollama host (default: 127.0.0.1) |
+| `ANTHROPIC_API_KEY` | Direct Claude API key: `claude-*` models on the `ollama` engine go to the API instead of the Claude Code CLI |
+| `DARKNODE_ANTHROPIC_KEY` | Used when `ANTHROPIC_API_KEY` is not set |
+| `OLLAMA_HOST` | Ollama host, `host:port` or URL (default: 127.0.0.1) |
 | `OLLAMA_PORT` | Ollama port (default: 11434) |
 | `OLLAMA_TIMEOUT` | Model timeout in ms (default: 300000) |
 | `OLLAMA_NUM_CTX` | Local model context window in tokens (default: 16384; larger uses more memory) |
+| `DARKNODE_COMPACT_AT` | Compact cloud engines at this many tokens |
+| `DARKNODE_TRUST_REPO` | `1` trusts this repo's hooks, MCP servers and API settings |
+| `DARKNODE_NO_DEFAULT_MCP` | Skip the bundled MCP servers |
+| `DARKNODE_NO_AUTOINSTALL` | Never pull a local model automatically |
+| `DARKNODE_OPERATOR` / `DARKNODE_TEAM` | Names recorded in the usage and audit logs |
+| `NEXUS_BUDGET`, `NEXUS_EFFORT`, `NEXUS_AUTOCOMPACT`, `NEXUS_MINIMIZE_CALLS`, `NEXUS_STEP_CAP`, `NEXUS_TRIM_OUTPUT`, `NEXUS_CACHE`, `NEXUS_MAP`, `NEXUS_LEAN`, `NEXUS_SYNTAX_GATE`, `NEXUS_ACP`, `NEXUS_SANDBOX` | Override the matching `/settings` value for one launch |
+| `NEXUS_SHARE_USAGE` | `0` turns off the version + OS ping (as does `DO_NOT_TRACK=1`) |
 
 Legacy `SENTINEL_*` variants are checked as fallbacks.

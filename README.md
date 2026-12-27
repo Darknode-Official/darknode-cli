@@ -16,7 +16,7 @@ includes `darknode mcp` for MCP clients, practice labs and governance controls.
         +--> nexus ------> Nexus engine (lib/nexus) ---> Ollama (local) | Claude / API (cloud)
         |                    plan -> act -> observe, cost meter, /undo
         |
-        +--> toolkit ----> external tools: nmap · nuclei · ffuf · httpx ...
+        +--> toolkit ----> external tools: nmap · nuclei · ffuf · gobuster ...
         |
         +--> governance -> identity · usage ledger · compliance bundle
         |
@@ -41,8 +41,10 @@ darknode-cli/
 │   └── toolkit/          # external-tool drivers (recon / web / passwords / ...)
 ├── scripts/              # build & release helpers
 ├── test/                 # test suite (npm test)
+├── bench/                # coding-agent benchmark
+├── eval/                 # evaluation harness
 ├── docs/                 # command reference & guides
-│   └── NEXUS.md          # complete Nexus guide (every command explained)
+│   └── NEXUS.md          # Nexus guide; NEXUS-COMMANDS.md lists every command
 ├── package.json
 └── README.md
 ```
@@ -94,8 +96,10 @@ To send results to your Deck, set `DARKNODE_API_KEY` (a workspace key with the
 
 ## Documentation
 
-See [docs/NEXUS.md](docs/NEXUS.md) for the complete Nexus guide — every command,
-feature, and configuration option explained.
+See [docs/NEXUS.md](docs/NEXUS.md) for the Nexus guide: features, settings and project
+configuration. [docs/NEXUS-COMMANDS.md](docs/NEXUS-COMMANDS.md) lists every command and key,
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the code, and [CHANGELOG.md](CHANGELOG.md)
+records what changed.
 
 ## Running Tests
 
@@ -108,8 +112,8 @@ npm test
 | Engine | Models | Cost |
 |--------|--------|------|
 | Claude | opus, sonnet, haiku, fable | Subscription or API |
-| Gemini | gemini-2.5-pro, flash | API |
-| Codex | gpt-5-codex, o4-mini | API |
+| Gemini | gemini-2.5-pro, gemini-2.5-flash | API |
+| Codex | gpt-5-codex, gpt-5, o4-mini | API |
 | OpenCode | any configured provider | API |
 | Aider | any configured model | API |
 | Ollama | any local model | Free |
@@ -120,7 +124,9 @@ npm test
 - **Cost saving**: `/cowork`, `/lean`, `/cheap`, `/budget`, `/estimate`
 - **Multi-engine**: `/race`, `/ensemble`, `/bench`
 - **Code tools**: `/agents`, `/plan`, `/review`, `/commit`, `/undo`
-- **Security**: `/guard`, `/redact`, `/secrets`, `/policy`, `/audit`
+- **Background sessions**: `nexus bg`, `nexus ls`, `nexus attach` keep agents running after the terminal closes (Linux and macOS)
+- **Live browser view**: `/open` shows the session read-only on this machine
+- **Security**: `/guard`, `/sandbox` (Linux), `/redact`, `/secrets`, `/policy`, `/audit`
 - **Customizable**: `.nexus/NEXUS.md`, custom commands, styles, hooks, MCP servers
 
 ## Security
@@ -138,7 +144,9 @@ running other programs, scripts, aliases or AI agents on your own computer, and 
 responsible for those. Single header requests and certificate checks are ordinary web
 traffic and are not gated. See [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md).
 
-Users bring their own AI API keys. No AI runs on Darknode servers.
+You bring your own AI: an engine's own sign-in, an API key, or a local model. The CLI does
+not send prompts to Darknode. When you are signed in it reports its version and operating
+system at most every 6 hours; `/shareusage off` stops that.
 
 ## License
 

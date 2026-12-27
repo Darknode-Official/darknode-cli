@@ -1,5 +1,7 @@
 # Multi-AI engines, enterprise guardrails, modular architecture
 
+> Historical: the description of the August 2026 pull request, kept as written. For the current state see [ARCHITECTURE.md](ARCHITECTURE.md) and [../CHANGELOG.md](../CHANGELOG.md).
+
 Turns Nexus into a multi-backend AI coding agent with enterprise controls, and
 starts decomposing the monolith into a tested `lib/` layer.
 
