@@ -113,8 +113,8 @@
           "desc": "show the audit trail; 'verify' checks the hash chain (exit 1 if tampered)"
         },
         {
-          "usage": "marketplace [list|install|init]",
-          "desc": "browse, install & publish agents, skills, hooks, pipelines"
+          "usage": "marketplace list",
+          "desc": "installed agents, skills, hooks and pipelines (install in Nexus: /marketplace)"
         },
         {
           "usage": "cron [list|add|remove|run]",

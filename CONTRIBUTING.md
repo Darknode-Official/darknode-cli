@@ -1,6 +1,7 @@
 # Contributing
 
-Thanks for helping improve Darknode / Nexus.
+Thanks for helping improve Darknode / Nexus. The [LICENSE](LICENSE) lets you fork and change the
+code to prepare a contribution, and says what you grant when you submit one.
 
 ## Setup
 
