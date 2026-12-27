@@ -29,10 +29,13 @@ path in the CLI.
 - **Guardrails** — the agent enforces `.nexus/policy.json` (protected paths, denied
   commands, per-turn write limits, secret-write blocking) before any file or command
   action, plus an org-level floor that a local config can only tighten.
+- **Sandbox** — on Linux, `/sandbox` (Landlock) keeps engines away from SSH keys, tokens
+  and browser profiles and limits writes to the project. The default covers plan mode and
+  repos you have not trusted.
 - **Destructive-command preflight** — shell commands are classified and blocked or
   flagged (`classifyDanger`).
-- **Secret handling** — files are scanned for credentials before writing, and text is
-  redacted before it is sent to a cloud engine.
+- **Secret handling** — files are scanned for credentials before writing; with `/redact`
+  on (off by default), secrets are masked before text is sent to a cloud engine.
 - **Tamper-evident audit** — enforced actions are appended to a hash-chained
   `.nexus/audit.jsonl`; run `darknode audit verify` to check its integrity.
 

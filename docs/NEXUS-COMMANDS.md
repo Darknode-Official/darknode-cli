@@ -20,7 +20,7 @@ Esc Esc (after a turn) rewinds: undoes that turn's file changes and puts the pro
 
 ### Modes (Shift+Tab cycles)
 
-normal / accept edits — the agent edits files and runs commands, subject to the /guard danger check and your /allow and /deny rules · plan — the prompt asks for a plan only and file/system-changing tools are blocked · bypass — also waives the destructive-command guard (use with care). The mode is remembered between sessions (bypass never is).
+normal — the local engine asks before file changes and commands · accept edits (the default) — it asks before commands only · both apply the /guard danger check and your /allow and /deny rules; engines that run their own tools without ACP (/acp) do not stop to ask · plan — the prompt asks for a plan only and file/system-changing tools are blocked · bypass — also waives the destructive-command guard (use with care). The mode is remembered between sessions (bypass never is).
 
 ### Input prefixes
 
@@ -32,7 +32,7 @@ Pasting an image path or attaching one with @ shows 'attached N image(s)' and se
 
 /btw <question> asks a quick side question answered from the conversation so far. It opens a framed card and is NOT saved to the chat history.
 
-/pager opens the newest tool output in full inside the TUI (the transcript only previews it): j/k or arrows scroll, space/b page, g/G jump to top/end, / searches (smart case), n/N step through matches, y copies everything shown, q closes. /pager 2 opens the one before; /pager answer pages the last answer. /less is the same command. While a shell command runs, its card shows the last lines it printed (Ctrl+O shows more), and /pager opens a snapshot of everything so far.
+/pager opens the last reply in full inside the TUI, and /pager 1 the newest tool output (the transcript only previews it): j/k or arrows scroll, space/b page, g/G jump to top/end, / searches (smart case), n/N step through matches, y copies everything shown, q closes. /pager 2 opens the one before; /pager answer pages the last answer. /less is the same command. While a shell command runs, its card shows the last lines it printed (Ctrl+O shows more), and /pager opens a snapshot of everything so far.
 
 /find <text> searches the whole conversation — your prompts, every answer and every tool output — in the same pager, landing on the newest match; N steps to older matches, n to newer. /find alone opens the whole conversation at the end.
 
@@ -42,7 +42,7 @@ Read-only lookups open in the same card instantly, even mid-turn, without touchi
 
 ### Agents panel and agent conversations
 
-Sub-agents (Claude Task agents, /agents a ;; b, local spawn_agents) appear in the agents panel under the prompt with status (running/done/failed/stopped) and time. Finished agents stay listed until you clear them.
+Sub-agents (Claude Task agents, /agents a ;; b, local spawn_agents) appear in the agents panel under the prompt with status (running/done/failed/stopped) and time. Finished agents leave the panel after a few seconds unless it is focused.
 
 Press Down on an empty prompt to focus the panel · Up/Down move · Enter, Right or a digit opens that agent · s stops a running agent · x clears finished agents · Esc returns to the prompt.
 
@@ -52,15 +52,23 @@ A Claude sub-agent's messages appear only in its own view, not in the main reply
 
 ### Cost and tokens
 
-The status bar shows context use and, on the claude engine, the prompt-cache countdown ('cache 4m'). /cost is exact list-price cost, /turns the per-turn ledger, /tokens the breakdown, /warm the cache countdown with warm-vs-cold follow-up cost, /costtips tips on spending less (changes nothing).
+The status bar shows context use and, on the claude engine, the prompt-cache countdown ('cache 4m'). /cost is exact list-price cost, /turns the per-turn ledger, /tokens an estimate of what @-attaching a file or folder costs, /warm the cache countdown with warm-vs-cold follow-up cost, /costtips tips on spending less (changes nothing).
 
-/cheap turns on lossless savings only (no quality loss). Limiting features (budget cap, auto-compact) are OFF by default; toggles you set are remembered in ~/.nexus/settings.json.
+/cheap turns on lossless savings only (no quality loss); while it is on, tabs on the claude engine are named after the project folder. Limiting features (budget cap, auto-compact) are OFF by default; toggles you set are remembered in ~/.nexus/settings.json.
 
 ### Checkpoints and safety
 
 A git checkpoint is taken before every file-changing turn: /undo, /redo, /rewind N, /checkpoints. Only files Nexus changed are restored.
 
 File tools are confined to the project folder; secrets are blocked from being written; destructive shell commands are checked by /guard; .nexus/permissions.json holds allow/deny rules (/allow, /deny, /perms; a repo's own allow rules apply only after /trust) and .nexus/policy.json the security policy.
+
+/sandbox (Linux, Landlock) fences engines in: no access to SSH keys, tokens or browser profiles, writes only to the project. Default auto = plan mode and untrusted repos.
+
+### Watching from a browser, running in the background
+
+/open shows the session live and read-only in a browser on this machine (127.0.0.1): conversation, terminal, files, agents, jobs, cost; /dashboard stop ends it.
+
+From a shell (Linux and macOS): nexus bg starts a session in the background, nexus ls lists them, nexus attach <name> takes one over (Ctrl+] detaches), nexus sessions is a live list.
 
 ### Your own commands
 
@@ -109,14 +117,14 @@ File tools are confined to the project folder; secrets are blocked from being wr
 - `/agents` — run tasks in parallel: /agents a ;; b ;; c
 - `/mcp` — list / connect MCP servers
 - `/hooks` — show configured tool hooks
-- `/race` — run a prompt on every engine at once
+- `/race` — run a prompt on up to three installed engines at once
 - `/review` — second opinion from a different engine
 - `/codereview` — multi-agent bug review: parallel reviewers, each finding verified · /codereview [low|medium|high|xhigh|max] [file|branch|PR#] [--fix] [--comment] [--max-findings n|all]
 - `/redo` — reapply an undone change
 - `/ultrareview` — rigorous multi-lens review of the working diff (severity-ranked)
 - `/changelog` — release notes from git history, grouped by type
 - `/secrets` — scan the repo for leaked credentials
-- `/scan` — quick TCP port scan of a host
+- `/scan` — quick TCP port scan of this machine or a domain you proved you own
 - `/notify` — bell + desktop alert on long turns and questions · /notify on|off
 - `/shareusage` — tell Darknode this account uses Nexus (version + OS) · /shareusage on|off
 - `/watch` — run a cmd; auto-fix & re-run until it passes
@@ -126,7 +134,7 @@ File tools are confined to the project folder; secrets are blocked from being wr
 - `/pins` — list pinned files (opens in the side panel)
 - `/unpin` — remove a pinned file
 - `/redact` — mask secrets before cloud sends
-- `/ensemble` — all engines answer, then synthesize the best
+- `/ensemble` — up to three engines answer, then synthesize the best
 - `/settings` — all options, neatly arranged (alias /options /config)
 - `/jobs` — background commands the agent started (run_background)
 - `/loop` — autonomous goal loop: /loop [-n rounds] <goal> until GOAL-DONE
@@ -199,13 +207,13 @@ File tools are confined to the project folder; secrets are blocked from being wr
 - `/compat` — which features this model supports (nothing is hidden) (opens in the side panel)
 - `/mode` — capability preset: /mode power|cost|speed|reset (model-compatible only)
 - `/god-prompt` — arm max-quality mode for your NEXT message only (gold border, auto-reverts)
-- `/autocompact` — auto-shrink the context when it fills up · /autocompact auto|off|<amount>
+- `/autocompact` — auto-shrink the context when it fills up · /autocompact auto|off|<tokens>
 - `/recap` — recap this session now · /recap [on|off] toggles the after-task recap
 - `/title` — name the terminal tab for this session's topic · /title [text|on|off]
 - `/feature` — add/remove your own commands: /feature create <name> <what it does> · /feature remove <name>
 - `/open` — live browser view of everything Nexus does: chat, tool calls, terminal, files, agents, cost · /open <tab>
 - `/dashboard` — start/stop the localhost web UI — live pipelines, jobs & cowork agents
-- `/marketplace` — browse, install & publish agents, skills, hooks & pipelines
+- `/marketplace` — scaffold a shareable agent/skill package, or install one from a local folder
 - `/cron` — scheduled pipeline runs — /cron add "0 9 * * *" <goal> · /cron list · /cron remove <id>
 - `/expand` — toggle tool-call detail
 - `/vim` — toggle vim modal editing in the input box · /vim on|off
@@ -236,7 +244,7 @@ File tools are confined to the project folder; secrets are blocked from being wr
 - `/effort` — thinking level: low … max | ultracode
 - `/cost` — session cost at exact list prices
 - `/budget` — set a spend cap in USD
-- `/cheap` — max token savings, zero quality loss
+- `/cheap` — lossless token savings, zero quality loss
 - `/tight` — surgical minimal edits (lossless)
 - `/cowork` — strong model codes, weak model assists
 - `/impact` — tokens & cost you've saved
@@ -250,7 +258,7 @@ File tools are confined to the project folder; secrets are blocked from being wr
 - `/test` — generate & run tests for a file
 - `/explain` — explain the diff or a file in plain English
 - `/plan` — make & run an editable task checklist
-- `/scan` — quick TCP port scan of a host
+- `/scan` — quick TCP port scan of this machine or a domain you proved you own
 - `/secrets` — scan the repo for leaked credentials
 
 ### Extend
@@ -339,7 +347,7 @@ the cloud. Launch it with `darknode nexus --tui`. Type / inside for the command 
 
 Free local setup:
   curl -fsSL https://ollama.com/install.sh | sh
-  ollama pull qwen2.5-coder      # fast local agent (~14GB); pull gpt-oss:120b for max power (~63GB)
+  ollama pull qwen2.5-coder      # fast local agent (~5GB); pull gpt-oss:120b for max power (~63GB)
 ```
 
 ### Engines & models (`/docs engines`)
@@ -351,7 +359,7 @@ Free local setup:
   /fallback <model>                auto-retry on a cheaper model when rate-limited
   /cowork <strong> <weak>          strong model codes; weak (cheaper Claude tier OR
                                    a free local model via ollama:<name>) does cheap work
-  Aliases: opus · sonnet · haiku (or full ids like claude-opus-5-6)
+  Aliases: opus · sonnet · haiku · fable (or full ids like claude-opus-5-6)
 ```
 
 ### Saving cost (`/docs cost`)
@@ -362,9 +370,9 @@ In rough order of impact:
   /lean                               minimal output (output tokens cost the most)
   /effort low                         less thinking on mechanical work
   /index                              local model auto-pulls only relevant files
-  /budget 5                           hard cap (also enforced mid-turn)
+  /budget 5                           hard cap for API-billed use (also enforced mid-turn)
   /estimate <prompt>                  rough cost before you send
-  /impact                             what you saved this session
+  /savings                            what you saved, across sessions (alias /impact)
   /cheap                              all lossless savers on, lossy ones off (no quality loss)
   /tight                              surgical edits — never rewrite a whole line (lossless)
 ```
@@ -372,8 +380,8 @@ In rough order of impact:
 ### Multi-engine (`/docs multiengine`)
 
 ```
-  /race <prompt>       every engine answers at once; keep the best (fastest marked)
-  /ensemble <prompt>   every engine answers, then one synthesizes the single best
+  /race <prompt>       up to three installed engines answer at once (fastest marked)
+  /ensemble <prompt>   up to three engines answer, then one synthesizes the single best
   /review [engine]     a different engine critiques the last answer
   /bench <prompt>      speed / tokens / cost table per engine (read-only)
 ```
@@ -392,7 +400,7 @@ In rough order of impact:
 ```
 A git checkpoint is taken before every file-changing turn.
   /undo /redo /rewind N   restore only the files Nexus changed (unrelated edits kept)
-  /diff /git /blame /recent  session diff · status+log · line authorship · recent files
+  /diff /git /blame /recent  diff vs HEAD · status+log · line authorship · recent files
   /commit                    AI commit message + commit
 ```
 
@@ -403,6 +411,7 @@ A git checkpoint is taken before every file-changing turn.
   /secrets                 scan the repo for leaked credentials
   /scan <host>             quick TCP port scan
   /redact                  mask secrets before anything is sent to a cloud engine
+  /sandbox                 fence engines in (Linux): no access to keys or tokens, writes only the project
   /offline                 local-only lock — nothing leaves the machine
 ```
 
@@ -427,7 +436,7 @@ A git checkpoint is taken before every file-changing turn.
   /copy        copy the last reply to the clipboard
   /dream       consolidate the session into NEXUS.md memory
   /gaps        list TODO/FIXME/HACK markers (/gaps plan → checklist)
-  /status /doctor /impact   session status · health · savings receipt
+  /status /doctor /impact   session status · health · savings
 ```
 
 ### Keyboard (`/docs keys`)
@@ -459,5 +468,8 @@ A git checkpoint is taken before every file-changing turn.
   OLLAMA_HOST / OLLAMA_PORT   point at a remote Ollama (default 127.0.0.1:11434)
   OLLAMA_TIMEOUT   local request timeout ms (default 300000)
   OLLAMA_NUM_CTX   local context window in tokens (default 16384; more = more memory)
+  DARKNODE_API_BASE / DARKNODE_API_KEY   any OpenAI-compatible API (or /api)
+  DARKNODE_TRUST_REPO=1   trust this repo's hooks, MCP servers and API settings
+  NEXUS_SANDBOX / NEXUS_ACP / NEXUS_BUDGET …   override a /settings value for one launch
   NO_COLOR=1       disable colored output
 ```
