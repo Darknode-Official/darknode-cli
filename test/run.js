@@ -4605,6 +4605,10 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     fs.mkdirSync(path.join(tmp, "w", "sub", "node_modules"), { recursive: true }); fs.writeFileSync(path.join(tmp, "w", "a.tf"), "x"); fs.writeFileSync(path.join(tmp, "w", "sub", "b.yaml"), "y"); fs.writeFileSync(path.join(tmp, "w", "sub", "node_modules", "c.js"), "z"); fs.writeFileSync(path.join(tmp, "w", "bin"), Buffer.from([1, 0, 2]));
     const g = M.gatherFiles({ paths: ["w", "nope"], files: [{ name: "i.txt", text: "q" }] }, tmp);
     eq("mcp: folders are read recursively (no node_modules, no binaries), inline files kept, missing paths reported", [g.files.map((f) => f.name).sort(), g.skipped.sort()], [["i.txt", "w/a.tf", "w/sub/b.yaml"], ["nope (not found)", "w/bin (binary)"]]);
+    eq("mcp: the workspace key has its own variable; DARKNODE_API_KEY counts only when it holds a dk_ key", [M.workspaceKey({ DARKNODE_WORKSPACE_KEY: "dk_a", DARKNODE_API_KEY: "dk_b" }), M.workspaceKey({ DARKNODE_API_KEY: "dk_b" }), M.workspaceKey({ DARKNODE_API_KEY: "model-key" }), M.workspaceKey({})], ["dk_a", "dk_b", "", ""]);
+    { const O = require("../lib/nexus/ollama"), names = ["DARKNODE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"], was = names.map((n) => process.env[n]);
+      try { names.forEach((n) => delete process.env[n]); process.env.DARKNODE_API_KEY = "dk_b"; const wk = O.API_KEY(); process.env.DARKNODE_API_KEY = "model-key"; eq("api: a Deck workspace key is never used as a model key", [wk, O.API_KEY()], ["", "model-key"]); }
+      finally { names.forEach((n, i) => { if (was[i] === undefined) delete process.env[n]; else process.env[n] = was[i]; }); } }
     // a server over the real Deck engines (the sibling darknode-web checkout), when present
     const web = path.resolve(__dirname, "..", "..", "darknode-web", "public", "js", "api", "catalog.js");
     if (fs.existsSync(web)) {

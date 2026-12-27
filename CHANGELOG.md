@@ -5,6 +5,17 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ## [Unreleased] — since 2.46.3
 
+### 2026-12-27
+- `/marketplace list` shows installed packages, and install and remove refuse
+  names that are not one plain folder name (#49).
+- `/mode reset` turns the repo map off, which is its default.
+- `/doctor` no longer warns about optional modules a normal install never has.
+- The model is told that `ask_user` returns at once, so it ends its turn.
+- `DARKNODE_WORKSPACE_KEY` holds the Deck workspace key for `darknode mcp`. A
+  `dk_` key in `DARKNODE_API_KEY` still works there, a model key is never sent to
+  the Deck, and a `dk_` key is never sent to a model provider.
+- `/lean` says which of its limits apply only to local and API models.
+
 ### 2026-12-24 to 2026-12-25
 - Long replies no longer slow the tab: finished steps keep their drawn rows
   (#46).
