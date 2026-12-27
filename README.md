@@ -91,7 +91,7 @@ gemini mcp add darknode node /path/to/darknode-cli/darknode.js mcp         # Gem
 
 Claude Desktop, Cursor and other clients take the same command in their
 `mcpServers` config: `{"command": "node", "args": ["/path/to/darknode-cli/darknode.js", "mcp"]}`.
-To send results to your Deck, set `DARKNODE_API_KEY` (a workspace key with the
+To send results to your Deck, set `DARKNODE_WORKSPACE_KEY` (a workspace key with the
 `ingest:write` scope, from Deck > API & Ingest) and `DARKNODE_WORKSPACE`.
 
 ## Documentation

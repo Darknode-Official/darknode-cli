@@ -169,7 +169,9 @@ outweigh the overhead of delegation before routing.
 ```
 
 When on:
-- Minimal output (no preamble, no recap)
+- Minimal output (no preamble, no recap), on every engine
+
+Local and API models also get:
 - Agent steps capped at 12 per turn
 - Tool output truncated to 8K chars
 - `read_file` capped at 8K chars (vs 16K)
@@ -746,6 +748,7 @@ These are on by default. `/cheap` adds lossless savers; `/lean` adds output and 
 |----------|---------|
 | `DARKNODE_API_BASE` | OpenAI-compatible API endpoint (any provider) |
 | `DARKNODE_API_KEY` | API key for the above |
+| `DARKNODE_WORKSPACE_KEY`, `DARKNODE_WORKSPACE` | Deck workspace key and id, so `darknode mcp` can send findings to your Deck |
 | `DARKNODE_MODEL` | Override default local model |
 | `ANTHROPIC_API_KEY` | Direct Claude API key: `claude-*` models on the `ollama` engine go to the API instead of the Claude Code CLI |
 | `DARKNODE_ANTHROPIC_KEY` | Used when `ANTHROPIC_API_KEY` is not set |

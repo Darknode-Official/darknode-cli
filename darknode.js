@@ -572,7 +572,7 @@ function labUp(target, opts) {
     const cmd = "docker run --rm -d --name nexus-lab-" + target + " -p 127.0.0.1:" + t.hostPort + ":" + t.port + " " + t.image;
     console.log("  " + gray("isolated launch (bound to loopback — not reachable from your LAN):"));
     console.log("    " + bold(cmd));
-    console.log("  " + gray("then attack ") + cyan("http://127.0.0.1:" + t.hostPort) + gray("   ·  teardown: ") + "darknode lab down " + target);
+    console.log("  " + gray("practice target ") + cyan("http://127.0.0.1:" + t.hostPort) + gray("   ·  teardown: ") + "darknode lab down " + target);
     if (run) {
       if (!hasBin("docker")) { console.log("\n  " + red("--run: docker not found") + gray(" — install Docker or run the command above yourself")); return; }
       console.log("\n  " + gray("--run: starting…"));
@@ -3113,7 +3113,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // Surgical-edit directive — a LOSSLESS token saver (no quality cost: the edit
     // engine errors on an ambiguous find rather than mis-applying, so a too-short
     // anchor just retries). Keeps diffs minimal instead of rewriting whole lines.
-    const ASK_ENGINE_NOTE = "\nYou can ask the operator a question via the mcp__nexus__ask_user tool — it opens a real popup in the Nexus terminal and waits for their answer (pick-one: pass options; pick-many: options + multi:true; free-text: input:true). Use it ONLY when a decision is genuinely theirs (an ambiguous requirement, a destructive/irreversible choice, picking among approaches) — never for something you can decide or look up yourself.";
+    const ASK_ENGINE_NOTE = "\nYou can ask the operator a question via the mcp__nexus__ask_user tool — it opens a real popup in the Nexus terminal and returns at once: end your turn after asking, and their answer arrives as the next message (pick-one: pass options; pick-many: options + multi:true; free-text: input:true). Use it ONLY when a decision is genuinely theirs (an ambiguous requirement, a destructive/irreversible choice, picking among approaches) — never for something you can decide or look up yourself.";
     const TIGHT_DIR = "Surgical edits (saves tokens, no quality loss): when editing, make the old/find text the SHORTEST span that is still unique — change only what differs; never reproduce a whole line, block or function just to alter a few characters, but keep enough surrounding context to stay unambiguous. Don't paste file contents or long command output back into your reply.";
     const bgJobs = createBgJobs(); // long-running background commands (run_background/check_background)
     const fileGuard = makeFileState(); // stale-write guard: don't let a full overwrite clobber on-disk changes (persists across turns)
@@ -5680,9 +5680,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           lines.push("\n  " + bold("Shell"));
           lines.push("  " + (er.oversize.length ? no("environment".padEnd(14) + gray(shellfix.fmtKB(er.total) + ", too large: " + er.oversize.join(", ") + " — /fixshell")) : ok("environment".padEnd(14) + gray(shellfix.fmtKB(er.total) + " in " + er.count + " vars"))));
           lines.push("  " + (big.length ? warn("snapshots".padEnd(14) + gray(big.length + " oversized (largest " + shellfix.fmtKB(big[0].size) + ") — /fixshell")) : ok("snapshots".padEnd(14) + gray(snaps.length + " engine shell snapshot(s), all small")))); }
-        lines.push("\n  " + bold("Intelligence"));
-        lines.push("  " + (secRAG ? ok("Security RAG".padEnd(14) + gray(secRAG.stats().documents + " docs loaded")) : warn("Security RAG".padEnd(14) + gray("not loaded"))));
-        lines.push("  " + (learnMod ? (() => { try { const s = learnMod.learningStats(cwd); return ok("Learning".padEnd(14) + gray(s.totalDataPoints + " data points")); } catch (_) { return ok("Learning".padEnd(14) + gray("active, no data yet")); } })() : warn("Learning".padEnd(14) + gray("not loaded"))));
+        // Optional modules from a sibling nexus checkout: normal installs never have them, so say nothing.
+        if (secRAG || learnMod) lines.push("\n  " + bold("Intelligence"));
+        if (secRAG) lines.push("  " + ok("Security RAG".padEnd(14) + gray(secRAG.stats().documents + " docs loaded")));
+        if (learnMod) lines.push("  " + (() => { try { const s = learnMod.learningStats(cwd); return ok("Learning".padEnd(14) + gray(s.totalDataPoints + " data points")); } catch (_) { return ok("Learning".padEnd(14) + gray("active, no data yet")); } })());
         lines.push("\n  " + bold("Ollama"));
         blk.text += lines.join("\n"); render();
         ollamaTags().then((ms) => {
@@ -6018,7 +6019,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         else if (pp.length >= 2 && pp[0] !== pp[1]) { const wk = /^(ollama|local):/i.test(pp[1]) ? "ollama" : "claude"; const wn = pp[1].replace(/^(ollama|local):/i, ""); cowork = { on: true, strong: pp[0], weak: wn, weakKind: wk }; transcript.push({ role: "system", text: "cowork ON — " + pp[0] + " does the coding; " + (wk === "ollama" ? "the FREE local model " + wn : "the cheaper Claude model " + wn) + " handles mechanical work (tests, builds, commit messages, plan steps) when it saves more than the delegation overhead." + (wk === "claude" ? " Claude Code's background model is also pointed at " + wn + ", so " + pp[0] + " burns fewer tokens on summaries/classification." : " (a local weak model is free, so mechanical steps cost nothing — just slower.)") + (engine !== "claude" ? "\n(note: cowork applies to the claude engine — /engine claude)" : "") }); }
         else if (pp.length) transcript.push({ role: "system", text: "cowork needs two DIFFERENT models (same model = normal claude).\nusage: /cowork <strong> <weak>\n  weak can be any cheaper Claude model — haiku · sonnet · opus · a full id like claude-haiku-5-5\n  or a FREE local model — prefix with ollama: e.g.  /cowork opus ollama:qwen2.5-coder\nexamples:  /cowork opus haiku   ·   /cowork opus sonnet   ·   /cowork claude-opus-5-6 ollama:hermes3" });
         else transcript.push({ role: "system", text: cowork.on ? ("cowork: " + cowork.strong + " (code) + " + (cowork.weakKind === "ollama" ? "local:" : "") + cowork.weak + " (cheap work) — " + impact.delegated + " task(s) delegated so far") : "cowork off.\nusage: /cowork <strong> <weak>  —  weak = haiku|sonnet|opus|<full-id> or ollama:<local-model>\ne.g. /cowork opus haiku · /cowork opus sonnet · /cowork opus ollama:qwen2.5-coder · /cowork off" }); }
-      else if (cmd === "/lean") { const a = (arg || "").trim().toLowerCase(); lean = a === "on" ? true : a === "off" ? false : !lean; saveSetting("lean", lean); transcript.push({ role: "system", text: "lean mode " + (lean ? "ON — saves tokens:\n  • minimal output (no preamble/recap)\n  • agent steps capped at 12 per turn\n  • tool output truncated to 8K chars\n  • read_file capped at 8K chars\n  • @file inline capped at 3K chars\n  • per-turn output budget: 8K tokens\n  • history pruned to last 4 messages\n  toggle off with /lean" : "OFF — full power, no token limits") }); }
+      else if (cmd === "/lean") { const a = (arg || "").trim().toLowerCase(); lean = a === "on" ? true : a === "off" ? false : !lean; saveSetting("lean", lean); transcript.push({ role: "system", text: "lean mode " + (lean ? "ON — saves tokens:\n  • minimal output (no preamble/recap), every engine\n  local and API models also get:\n  • agent steps capped at 12 per turn\n  • tool output truncated to 8K chars\n  • read_file capped at 8K chars\n  • @file inline capped at 3K chars\n  • per-turn output budget: 8K tokens\n  • history pruned to last 4 messages\n  toggle off with /lean" : "OFF — full power, no token limits") }); }
       else if (cmd === "/style") { if (arg && styleMap[arg] !== undefined) { style = arg; saveSetting("style", arg); transcript.push({ role: "system", text: "output style: " + bold(arg) + (arg === "default" ? "" : " — " + styleDir(arg)) + gray("  (applies to every engine)") }); } else transcript.push({ role: "system", text: "output styles (shape HOW the AI works — add your own as .nexus/styles/<name>.md):\n" + Object.keys(styleMap).map((n) => "  " + (n === style ? cyan("● " + n) : "  " + n) + gray(n === "default" ? "" : "  " + styleDir(n).slice(0, 60))).join("\n") + "\n  usage: /style <name>" }); }
       else if (cmd === "/btw") { askBtw(argstr); }
       else if (cmd === "/find") { // search the whole conversation, tool output included, in the pager — lands on the newest match
@@ -6104,7 +6105,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           power: { desc: "maximum capability — most powerful settings this model supports", eff: effOk ? "max" : null, lean: false, minimizeCalls: false, stepCap: false, trimOutput: false, map: true, autoCompact: false },
           cost:  { desc: "lowest spend — trims tokens hard", eff: effOk ? "low" : null, lean: true, minimizeCalls: true, stepCap: true, trimOutput: true, map: false, autoCompact: true },
           speed: { desc: "fastest turns — less thinking, fewer tool round-trips", eff: effOk ? "low" : null, lean: true, minimizeCalls: true, stepCap: true, trimOutput: false, map: true, autoCompact: false },
-          reset: { desc: "back to defaults — no limiters, model-default effort", eff: "", lean: false, minimizeCalls: false, stepCap: false, trimOutput: false, map: true, autoCompact: false },
+          reset: { desc: "back to defaults — no limiters, model-default effort", eff: "", lean: false, minimizeCalls: false, stepCap: false, trimOutput: false, map: false, autoCompact: false },
         };
         if (!PRESETS[a2]) {
           const lines = ["capability modes — flip several settings at once (only levers this model supports):", ""];
