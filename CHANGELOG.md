@@ -5,6 +5,13 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ## [Unreleased] — since 2.46.3
 
+### 2026-12-30
+- Ctrl+X and Ctrl+S stop the running prompt every time. When that prompt came
+  from the queue, further presses were refused until it finished.
+- Pressing them again no longer brings the stopped prompt back in a loop.
+- Extra Esc presses within a second of stopping a turn no longer undo its file
+  changes. Esc Esc after that still rewinds.
+
 ### 2026-12-27
 - `/marketplace list` shows installed packages, and install and remove refuse
   names that are not one plain folder name (#49).
