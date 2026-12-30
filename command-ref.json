@@ -121,8 +121,8 @@
           "desc": "scheduled pipeline runs (cron.json)"
         },
         {
-          "usage": "login [google|github|<code>]",
-          "desc": "sign in (paste your code from the website Settings)"
+          "usage": "login [<code>]",
+          "desc": "sign in with a code from the Deck (Settings, Nexus CLI)"
         },
         {
           "usage": "setup <tool>",
