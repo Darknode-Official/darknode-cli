@@ -9,6 +9,9 @@ All notable changes to Darknode / Nexus. Format loosely follows
 - `/login` works again. It takes a one-time code from the Deck (Settings, Nexus
   CLI). The service that used to accept codes was never running, and the hints
   pointed at Google and GitHub sign-in, which need your own keys.
+- The sign-in is now a Nexus key that can only check your plan and send the
+  usage ping. An older saved sign-in is removed, and Nexus asks for a new code.
+- Removed: `/login google`, `/login github` and `darknode login config`.
 
 ### 2026-12-27
 - `/marketplace list` shows installed packages, and install and remove refuse

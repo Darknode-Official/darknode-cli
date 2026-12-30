@@ -4583,6 +4583,11 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {}
   }
 
+  { // the Nexus sign-in key is a secret: masked before a model sees it, and in every sink
+    const k = "dnx_" + "aB3-_".repeat(9).slice(0, 43), S = require("../lib/governance/security"), R = require("../lib/nexus/redact");
+    ok("the Nexus key is found, masked and redacted", S.scanSecrets("k " + k).length > 0 && !S.maskSecrets("k " + k + " x").includes(k) && !JSON.stringify(R.redact("k " + k + " x")).includes(k));
+  }
+
   { // darknode mcp: the Deck's tools as an MCP server
     const M = require("../lib/nexus/darknode-mcp"); const { PassThrough } = require("stream");
     eq("mcp: import specifiers (static, export-from, bare, dynamic)", M.importSpecifiers('import { a } from "./a.js";\nexport { b } from "../b.js?v=1";\nimport "/js/c.js";\nconst d = await import("./d.js");\nconst s = "import x from y";'), ["./a.js", "../b.js?v=1", "/js/c.js", "./d.js"]);
@@ -4594,21 +4599,16 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     ok("mcp: sync downloads the whole import graph and rewrites it to load offline", files.length === 3 && fs.readFileSync(path.join(tmp, "js", "core", "e.js"), "utf8").includes('"./f.js"') && fs.existsSync(path.join(tmp, "js", ".synced.json")));
     let threw = null; try { await M.syncEngines(path.join(tmp, "js"), ["api/catalog.js", "missing.js"], fetchText, "https://s"); } catch (e) { threw = e; }
     ok("mcp: a failed sync leaves the previous copy intact", !!threw && fs.existsSync(path.join(tmp, "js", "core", "f.js")));
-    const jwt = (c) => "h." + Buffer.from(JSON.stringify(c)).toString("base64url") + ".s";
-    const acct = (over) => Object.assign({ readAuth: () => ({ uid: "u1", email: "test@darknode.ai", idToken: jwt({ exp: Date.now() / 1000 + 3600 }), refreshToken: "r" }), saveAuth() {}, refresh: async () => null, projectId: "p", getJson: async (u, h) => ({ status: 200, json: { fields: { tier: { stringValue: "pro" } } }, u, h }) }, over || {});
-    eq("mcp: plan comes from the account's users doc", (await M.resolveAccount(acct())).tier, "pro");
-    eq("mcp: the owner's admin claim is the top plan", (await M.resolveAccount(acct({ readAuth: () => ({ uid: "u", idToken: jwt({ exp: Date.now() / 1000 + 3600, admin: true }) }) }))).tier, "enterprise");
-    eq("mcp: a Nexus sign-in on the owner's account still gets the top plan", (await M.resolveAccount(acct({ readAuth: () => ({ uid: "u", idToken: jwt({ exp: Date.now() / 1000 + 3600, cli: true, admin: false }) }), getJson: async () => ({ status: 200, json: { fields: { admin: { booleanValue: true } } } }) }))).tier, "enterprise");
+    const acct = (over) => Object.assign({ readAuth: () => ({ key: "dnx_k", email: "test@darknode.ai" }), signedOut() {}, getJson: async () => ({ status: 200, json: { plan: "pro", name: "T", email: "new@darknode.ai" } }) }, over || {});
+    eq("mcp: plan, name and email come from the plan check", await M.resolveAccount(acct()), { signedIn: true, email: "new@darknode.ai", name: "T", tier: "pro" });
     eq("mcp: signed out is Free", (await M.resolveAccount(acct({ readAuth: () => null }))).tier, "free");
-    let saved = null; const ref = await M.resolveAccount(acct({ readAuth: () => ({ uid: "u", idToken: jwt({ exp: 1 }), refreshToken: "r" }), refresh: async () => ({ id_token: jwt({ exp: Date.now() / 1000 + 3600 }), refresh_token: "r2" }), saveAuth: (a) => { saved = a; } }));
-    ok("mcp: an expired token is refreshed and saved before the plan is read", ref.tier === "pro" && saved && saved.refreshToken === "r2");
-    ok("mcp: a token that cannot be refreshed falls back to Free with a note", /expired/.test((await M.resolveAccount(acct({ readAuth: () => ({ uid: "u", idToken: jwt({ exp: 1 }) }) }))).note || ""));
+    { const r = await M.resolveAccount(acct({ getJson: async () => ({ status: 503, json: { error: "Try again." } }) })); ok("mcp: a failed plan check stays signed in, shows Free and says why", r.signedIn && r.tier === "free" && r.note === "Try again. Showing Free tools."); }
     fs.mkdirSync(path.join(tmp, "w", "sub", "node_modules"), { recursive: true }); fs.writeFileSync(path.join(tmp, "w", "a.tf"), "x"); fs.writeFileSync(path.join(tmp, "w", "sub", "b.yaml"), "y"); fs.writeFileSync(path.join(tmp, "w", "sub", "node_modules", "c.js"), "z"); fs.writeFileSync(path.join(tmp, "w", "bin"), Buffer.from([1, 0, 2]));
     const g = M.gatherFiles({ paths: ["w", "nope"], files: [{ name: "i.txt", text: "q" }] }, tmp);
     eq("mcp: folders are read recursively (no node_modules, no binaries), inline files kept, missing paths reported", [g.files.map((f) => f.name).sort(), g.skipped.sort()], [["i.txt", "w/a.tf", "w/sub/b.yaml"], ["nope (not found)", "w/bin (binary)"]]);
     eq("mcp: the workspace key has its own variable; DARKNODE_API_KEY counts only when it holds a dk_ key", [M.workspaceKey({ DARKNODE_WORKSPACE_KEY: "dk_a", DARKNODE_API_KEY: "dk_b" }), M.workspaceKey({ DARKNODE_API_KEY: "dk_b" }), M.workspaceKey({ DARKNODE_API_KEY: "model-key" }), M.workspaceKey({})], ["dk_a", "dk_b", "", ""]);
     { const O = require("../lib/nexus/ollama"), names = ["DARKNODE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY"], was = names.map((n) => process.env[n]);
-      try { names.forEach((n) => delete process.env[n]); process.env.DARKNODE_API_KEY = "dk_b"; const wk = O.API_KEY(); process.env.DARKNODE_API_KEY = "model-key"; eq("api: a Deck workspace key is never used as a model key", [wk, O.API_KEY()], ["", "model-key"]); }
+      try { names.forEach((n) => delete process.env[n]); process.env.DARKNODE_API_KEY = "dk_b"; const wk = O.API_KEY(); process.env.DARKNODE_API_KEY = "model-key"; const mk = O.API_KEY(); names.forEach((n) => { process.env[n] = "dnx_b"; }); eq("api: a Deck workspace key or the Nexus sign-in is never used as a model key", [wk, mk, O.API_KEY()], ["", "model-key", ""]); }
       finally { names.forEach((n, i) => { if (was[i] === undefined) delete process.env[n]; else process.env[n] = was[i]; }); } }
     // a server over the real Deck engines (the sibling darknode-web checkout), when present
     const web = path.resolve(__dirname, "..", "..", "darknode-web", "public", "js", "api", "catalog.js");
