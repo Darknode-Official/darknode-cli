@@ -737,6 +737,7 @@ Nexus is designed to minimize token usage without reducing capability:
 4. **Surgical edits** — the agent changes only what differs instead of rewriting whole files (`/tight`)
 5. **Safe auto-compaction** — off by default; still compacts at ~90% of the window to prevent an overflow. Opt into aggressive compaction with `/settings autoCompact on` (cloud engines 300K, local 60%)
 6. **Repeat reads** — an unchanged file already in context is not sent again
+7. **Failed edits** — with local and API models, Nexus keeps an edit that failed and the model sends only the correction. Failures that differ by a few words are caught by the loop guard: a warning on the third, a stop on the sixth. Other engines run their own tools, so there Nexus can only ask for this (`/tight`)
 
 These are on by default. `/cheap` adds lossless savers; `/lean` adds output and step caps.
 

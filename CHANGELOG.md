@@ -5,6 +5,17 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ## [Unreleased] — since 2.46.3
 
+### 2026-12-30
+- Local and API models no longer send a failed edit twice. Nexus keeps the edit
+  that failed, and the model sends only the part that was wrong (`retry: true`).
+  In a `multi_edit`, one bad edit no longer means sending all of them again.
+- An edit with no replacement text is refused. It used to delete the matched text.
+- The loop guard also catches failures that differ by a few words: it warns on the
+  third and stops the turn on the sixth.
+- Rewriting a whole file to change a few lines gets a note to use an edit next time.
+- Every engine is told to fix only the part that failed (`/tight`, on by default).
+- `/cheap status` shows the tokens saved by corrected edits.
+
 ### 2026-12-27
 - `/marketplace list` shows installed packages, and install and remove refuse
   names that are not one plain folder name (#49).
