@@ -12,6 +12,11 @@ All notable changes to Darknode / Nexus. Format loosely follows
 - The sign-in is now a Nexus key that can only check your plan and send the
   usage ping. An older saved sign-in is removed, and Nexus asks for a new code.
 - Removed: `/login google`, `/login github` and `darknode login config`.
+- Ctrl+X and Ctrl+S stop the running prompt every time. When that prompt came
+  from the queue, further presses were refused until it finished.
+- Pressing them again no longer brings the stopped prompt back in a loop.
+- Extra Esc presses within a second of stopping a turn no longer undo its file
+  changes. Esc Esc after that still rewinds.
 
 ### 2026-12-27
 - `/marketplace list` shows installed packages, and install and remove refuse

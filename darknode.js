@@ -2680,7 +2680,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // reached 726 turns / 794K context / one context that never reset).
     let carryNote = "";
     let localReplay = []; // ollama history rebuilt from a restored transcript (oMsgs itself is never persisted)
-    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false; let _lastEscTs = 0;
+    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false; let _lastEscTs = 0, _stopTs = 0;
     // ---- Agents panel (lib/cli/agents.js): a live list of sub-agents under the
     // prompt bar. `agents` is the registry (one entry per sub-agent, kept after
     // it finishes); `agentSel` is the focused row while the panel has the
@@ -3712,7 +3712,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     let curBranch = "main"; // conversation branch (session branching)
     const imgPaths = new Map(); // [Image#N] -> the image file it stands for (dropped path or Ctrl+V capture), resolved at submit
     let nextQueue = []; // /next queue — prompts to run after the current turn (declared here so the status bar can show the count)
-    let curTurnFromQueue = false, _nextFromQueue = false; // is the running turn itself a drained queued prompt? (so a second Ctrl+X can't abort the queue the first press launched)
     // Clickable status buttons (mouse) — one-tap access to cost/usage & more,
     // instead of only the passive metrics line. Each runs its slash command.
     const NAV_BUTTONS = [["Cost", "/status"], ["Savings", "/savings"], ["Models", "/models"], ["Settings", "/settings"], ["Help", "/help"]];
@@ -4263,7 +4262,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (nxt.startsWith("/")) { let cmd = nxt; if (!/\s/.test(nxt)) { const mm = fuzzyCmds(nxt); if (mm.length) cmd = mm[0][0]; } handleSlash(cmd); render(); }
       else if (nxt[0] === "!" && nxt.length > 1) { runBang(nxt.slice(1).trim()); render(); }
       else if (noteText(nxt) !== null) { addMemory(noteText(nxt)); render(); }
-      else { _nextFromQueue = true; submit(nxt); return; }
+      else { submit(nxt); return; }
       // A command, ! or # entry finishes without a turn, so nothing else would
       // wake the queue: keep draining (drainNext itself waits if the command
       // started a turn or a compaction, which re-drain when they finish).
@@ -4400,11 +4399,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       const relOf = (p) => { try { return path.relative(cwd, path.resolve(cwd, p)); } catch (_) { return null; } };
       const ckTree = nexusCheckpoint(cwd); // every engine can now modify files, so always checkpoint (null if not a git repo)
       let ckObj = null; if (ckTree) { ckObj = { tree: ckTree, label: oneline(text, 40), ts: Date.now() }; checkpoints.push(ckObj); }
-      busy = true; busyStart = Date.now(); busyWord = ""; sess.liveOut = 0; curTurnFromQueue = _nextFromQueue; _nextFromQueue = false; setTitle("● " + (sessionTitle || "Nexus"));
+      busy = true; busyStart = Date.now(); busyWord = ""; sess.liveOut = 0; setTitle("● " + (sessionTitle || "Nexus"));
       ctl = makeCtl(); // local engine checks .stopped; claude overrides .kill with a process kill
       startTick(); render();
       const finish = (res) => {
         for (const it of block.items) if (it.type === "tool" && it.status === "run") { it.status = res && res.interrupted ? "err" : "ok"; it.interrupted = !!(res && res.interrupted); it.end = Date.now(); }
+        const sentNow = !!(ctl && ctl.sendNow); // stopped by Ctrl+X / Ctrl+S to run the next prompt
         runningShells = 0; activeAgents = 0; ctl = null;
         const bgCut = (res && !res.interrupted && res.bgCut) || 0; // Claude Code exited with background agents mid-task
         for (const rg of agents) if (rg.status === "run" && rg.native === false) finishAgent(rg, (res && res.interrupted) || bgCut ? "stopped" : "ok"); // any Claude sub-agent still open when the turn ends
@@ -4445,11 +4445,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         // into the composer (editable, ready to resend) and remove the empty exchange
         // from the transcript instead of leaving it parked in the chat.
         if (res && res.interrupted) {
+          _stopTs = Date.now();
           while (transcript.length && transcript[transcript.length - 1].role === "system" && /^interrupting current turn/.test(transcript[transcript.length - 1].text || "")) transcript.pop();
           const producedReal = stat.files.size > 0 || stat.cmds > 0
             || block.items.some((i) => i.type === "tool")
             || block.items.some((i) => i.type === "text" && i.full && i.full.trim() && !/^\((interrupted|no output)\)$/.test(i.full.trim()));
-          if (!producedReal && !input.trim()) {
+          if (!producedReal && !sentNow && !input.trim()) { // after a send-now the box stays empty: the next Ctrl+X would send this prompt again
             const bi = transcript.lastIndexOf(block);
             if (bi >= 0) {
               transcript.splice(bi, 1);
@@ -6921,6 +6922,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       // ---- Esc dismisses an open popup before the composer's own Esc handling ----
       if (s === "\x1b" && navOpen) { navOpen = false; render(); return; }
       if (s === "\x1b" && argMatches().length) { const sp = input.indexOf(" "); if (sp > 0) { input = input.slice(0, sp) + " "; curPos = input.length; } menuSel = 0; render(); return; }
+      // Extra Escs right after a stop belong to that stop: two of them must not rewind the
+      // turn's files or clear the prompt that just came back. One quiet second ends this.
+      if (s === "\x1b" && !busy && !slashMatches().length && Date.now() - _stopTs < 1000) { _stopTs = Date.now(); _lastEscTs = 0; render(); return; }
       // Esc on an idle empty buffer closes the last pop-up info panel — one flagged
       // dismissable (/help, /keys, /settings…), like closing an overlay in Claude Code.
       // Other command output stays in the transcript, /export and the saved session.
@@ -6973,12 +6977,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           if (v && isInstant(v)) { handleSlash(v); render(); return; }
           if (v) nextQueue.unshift(v);
           if (!nextQueue.length) { pasteNotice = "nothing to send yet — type a prompt, then Ctrl+X/Ctrl+S to run it now"; render(); return; }
-          // Interrupt ONLY the original turn. Once the first press has started the
-          // queue flushing, the running turn is itself a queued prompt — a second
-          // press must not kill it, or it would cancel the message it just launched.
-          // A NEWLY typed draft is an explicit "send this now", so it always interrupts.
-          if (curTurnFromQueue && !v) { pasteNotice = "already running your queue — " + nextQueue.length + " in line"; }
-          else if (ctl && ctl.kill) { ctl.kill(); transcript.push({ role: "system", text: "sending the next queued prompt now — interrupting the current turn" }); }
+          // Every press stops whatever is running and starts the next prompt in line, as often
+          // as the user wants. A press while the turn is still stopping adds nothing new.
+          if (ctl && ctl.kill) { const again = ctl.sendNow; ctl.sendNow = true; ctl.kill(); if (!again) transcript.push({ role: "system", text: "sending the next queued prompt now — interrupting the current turn" }); }
           render(); return;
         }
         // the menu stays usable mid-turn: Esc dismisses it (not the turn), Tab
@@ -7040,7 +7041,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           const _am = argMatches(), _part = input.indexOf(" ") > 0 ? input.slice(input.indexOf(" ") + 1).trim() : ""; // the argument menu as the user saw it
           let t = (eff.text || "").trim(); input = ""; curPos = 0; composer.text = ""; composer.cursor = 0; const pick = menuSel; menuSel = 0;
           if (_am.length && !/\s/.test(_part) && (pick > 0 || (_part && !/^\d+$/.test(_part) && !_am.some((it) => it[0].toLowerCase() === _part.toLowerCase())))) t = t.slice(0, t.indexOf(" ")) + " " + (_am[pick] || _am[0])[0]; // Enter takes the highlighted argument (typed "/engine gem" runs gemini), unless what you typed is already exact or a number
-          curTurnFromQueue = false; // a directly-typed action is never a drained queued prompt (keeps Ctrl+X able to interrupt it)
           if (/^\/(exit|quit|q)$/i.test(t)) { cleanup(); resolve(); return; }
           if (t.startsWith("/")) { let cmd = t; if (!/\s/.test(t)) { const mm = fuzzyCmds(t); if (mm.length) cmd = (mm[pick] || mm[0])[0]; } handleSlash(cmd); render(); return; }
           if (t[0] === "!" && t.length > 1) { runBang(t.slice(1).trim()); render(); return; }
