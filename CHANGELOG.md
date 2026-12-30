@@ -6,6 +6,17 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-30
+- `/login` works again. It takes a one-time code from the Deck (Settings, Nexus
+  CLI). The service that used to accept codes was never running, and the hints
+  pointed at Google and GitHub sign-in, which need your own keys.
+- The sign-in is now a Nexus key that can only check your plan and send the
+  usage ping. An older saved sign-in is removed, and Nexus asks for a new code.
+- Removed: `/login google`, `/login github` and `darknode login config`.
+- Ctrl+X and Ctrl+S stop the running prompt every time. When that prompt came
+  from the queue, further presses were refused until it finished.
+- Pressing them again no longer brings the stopped prompt back in a loop.
+- Extra Esc presses within a second of stopping a turn no longer undo its file
+  changes. Esc Esc after that still rewinds.
 - Local and API models no longer send a failed edit twice. Nexus keeps the edit
   that failed, and the model sends only the part that was wrong (`retry: true`).
   In a `multi_edit`, one bad edit no longer means sending all of them again.

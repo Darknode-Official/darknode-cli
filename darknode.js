@@ -943,13 +943,11 @@ async function cliRun(args, gate) {
   else if (cmd === "login") {
     const a0 = (rest[0] || "").toLowerCase();
     if (a0 === "--help" || a0 === "-h" || a0 === "help") loginHelp();
-    else if (a0 === "config") loginConfigWrite(rest.slice(1));
-    else if (a0 === "status" || a0 === "whoami") { const a = nexusAuth(); console.log(a ? "  " + green("signed in as ") + (a.name || a.email || a.uid) : "  " + gray("not signed in — paste your code: `darknode login` (see `darknode login --help`)")); }
-    else if (["google", "g", "github", "gh"].includes(a0)) { try { await nexusLogin(a0); } catch (e) { console.log("  " + red(e.message)); } }
-    else { try { const code = rest[0] || await ask("Paste your code from the website (Settings → Nexus CLI):"); await nexusLoginCode(code); } catch (e) { console.log("  " + red(e.message)); } }
+    else if (a0 === "status" || a0 === "whoami") { const a = nexusAuth(); console.log(a ? "  " + green("signed in as ") + (a.name || a.email || "your account") : "  " + gray(notSignedIn() || "not signed in — paste your code: `darknode login` (see `darknode login --help`)")); }
+    else { try { const code = rest[0] || await ask("Paste your code from the Deck (Settings, Nexus CLI):"); await nexusLoginCode(code); } catch (e) { console.log("  " + red(e.message)); } }
   }
   else if (cmd === "logout") console.log(nexusLogout() ? "  " + green("signed out.") : "  " + gray("was not signed in."));
-  else if (cmd === "whoami") { const a = nexusAuth(); console.log(a ? "  " + (a.name || a.email || a.uid) + gray("  " + String(a.provider).replace(".com", "")) : "  " + gray("not signed in")); }
+  else if (cmd === "whoami") { const a = nexusAuth(); console.log(a ? "  " + (a.name || a.email || "signed in") + (a.name && a.email ? gray("  " + a.email) : "") : "  " + gray(notSignedIn() || "not signed in")); }
   else if (cmd === "policy") {
     if (rest[0] === "init") { const fs = require("fs"), path = require("path"); const dir = path.join(process.cwd(), ".nexus"), f = path.join(dir, "policy.json"); if (fs.existsSync(f)) console.log("  " + yellow(".nexus/policy.json already exists — not overwriting")); else { ensureNexusDir(process.cwd()); fs.writeFileSync(f, JSON.stringify(POLICY_DEFAULTS, null, 2) + "\n"); console.log("  " + green("created ") + ".nexus/policy.json" + gray(" — a starting policy; tighten protected paths, denied commands, and limits, then ") + cyan("darknode policy") + gray(" to review")); } return; }
     const p = loadPolicy(process.cwd());
@@ -1129,7 +1127,7 @@ async function cliRun(args, gate) {
   }
   else if (cmd === "doctor") {
     const reach = await ollamaReachable(), auth = nexusAuth(), warns = policyWarnings(process.cwd()), v = auditVerify(process.cwd());
-    const health = { engines: Object.fromEntries(ENGINE_ORDER.map((e) => [e, engineAvail(e)])), ollamaReachable: reach, signedIn: !!auth, account: auth ? (auth.name || auth.email || auth.uid) : null, policyValid: warns.length === 0, policyWarnings: warns, audit: v.empty ? "empty" : v.ok ? "intact" : "tampered", auditCount: v.count || 0 };
+    const health = { engines: Object.fromEntries(ENGINE_ORDER.map((e) => [e, engineAvail(e)])), ollamaReachable: reach, signedIn: !!auth, account: auth ? (auth.name || auth.email || "your account") : null, policyValid: warns.length === 0, policyWarnings: warns, audit: v.empty ? "empty" : v.ok ? "intact" : "tampered", auditCount: v.count || 0 };
     const problem = warns.length || (v.ok === false);
     health.healthy = !problem;
     if (rest[0] === "--json") { console.log(JSON.stringify(health, null, 2)); process.exit(problem ? 1 : 0); }
@@ -1137,7 +1135,7 @@ async function cliRun(args, gate) {
     console.log("  " + bold("AI engines") + gray("  (● installed)"));
     for (const e of ENGINE_ORDER) { const on = engineAvail(e); console.log("    " + (on ? green("●") : gray("○")) + " " + e.padEnd(9) + gray(ENGINES[e].label) + (!on && ENGINES[e].install ? gray("  — install: ") + cyan(ENGINES[e].install) : "")); }
     console.log("    " + (reach ? green("●") : yellow("○")) + " " + "ollama".padEnd(9) + gray(reach ? "server reachable" : "server not reachable — start Ollama or run `darknode nexus setup`"));
-    console.log("\n  " + bold("Account") + "  " + (auth ? green("signed in ") + gray("as " + health.account) : gray("not signed in — `darknode login`")));
+    console.log("\n  " + bold("Account") + "  " + (auth ? green("signed in ") + gray("as " + health.account) : gray(notSignedIn() || "not signed in — `darknode login`")));
     console.log("\n  " + bold("Security policy") + "  " + (warns.length ? yellow(warns.length + " warning(s)") : green("valid")));
     warns.forEach((w) => console.log("    " + yellow("• " + w)));
     console.log("\n  " + bold("Audit trail") + "  " + (v.empty ? gray("empty (no enforced actions yet)") : v.ok ? green("intact") + gray(" — " + v.count + " records, hash chain verified") : red("TAMPERED") + " — " + v.reason));
@@ -1145,11 +1143,11 @@ async function cliRun(args, gate) {
     process.exit(problem ? 1 : 0);
   }
   else if (cmd === "mcp") { // the Deck's tools as an MCP server for any AI client (lib/nexus/darknode-mcp.js); stdout is the protocol
-    const M = require("./lib/nexus/darknode-mcp"), fb = firebaseCfg();
+    const M = require("./lib/nexus/darknode-mcp");
     const fetchText = async (url) => { const r = await httpReq({ url, timeout: 30000 }); if (r.status !== 200) throw new Error("HTTP " + r.status + " for " + url); return r.text; };
     const server = M.createServer({ env: process.env, home: require("os").homedir(), here: __dirname + "/lib/nexus", cwd: process.cwd(), version: require("./package.json").version, fetchText,
       postJson: (url, body, headers) => httpReq({ url, method: "POST", body, headers: Object.assign({ "Content-Type": "application/json" }, headers) }),
-      account: { readAuth: nexusAuth, saveAuth: (a) => writeGlobal("auth.json", a), refresh: firebaseRefresh, projectId: fb.projectId, getJson: (url, headers) => httpReq({ url, headers }) } });
+      account: { readAuth: nexusAuth, signedOut: nexusSignedOut, again: notSignedIn, api: process.env.DARKNODE_API, getJson: (url, headers) => httpReq({ url, headers }) } });
     if (rest[0] === "--list") { const tools = await server.listTools(); console.log(tools.map((t) => t.name).join("\n")); return; }
     await M.serveStdio(server, process.stdin, process.stdout);
   }
@@ -1158,7 +1156,7 @@ async function cliRun(args, gate) {
     if (sub === "init") nexusInit();
     else if (sub === "docs" || sub === "doc") nexusDocs(rest[1]);
     else if (sub === "setup") await nexusSetup({ ask, auto: rest.includes("-y") || rest.includes("--yes") });
-    else if (sub === "login") { try { await nexusLogin(rest[1] || "github"); } catch (e) { console.log("  " + red(e.message)); } }
+    else if (sub === "login") { try { await nexusLoginCode(rest[1] || await ask("Paste your code from the Deck (Settings, Nexus CLI):")); } catch (e) { console.log("  " + red(e.message)); } }
     else if (sub === "run" || sub === "supervise" || sub === "loop") await nexusRun(rest.slice(1));
     else if (sub === "overnight") await nexusRun(["--overnight"].concat(rest.slice(1)));
     else if (sub === "agents" || sub === "parallel") await nexusAgents(rest.slice(1));
@@ -1194,13 +1192,13 @@ async function cliRun(args, gate) {
   }
 }
 
-// ========== global config, auth (Firebase-backed /login) & first-run setup ==========
-// Nexus keeps machine-wide state (login tokens, Firebase keys, setup marker) in
+// ========== global config, sign-in (/login) & first-run setup ==========
+// Nexus keeps machine-wide state (the sign-in key, setup marker) in
 // ~/.darknode/ so a signed-in session and installed models persist across every
 // project, unlike the per-project .nexus/ dir.
 function darknodeHome() { const os = require("os"), path = require("path"), fs = require("fs"); const d = path.join(os.homedir(), ".darknode"); try { fs.mkdirSync(d, { recursive: true }); } catch (_) {} if (!fs.existsSync(d)) { const old = path.join(os.homedir(), ".sentinel"); if (fs.existsSync(old)) return old; } return d; }
 function readGlobal(name, def) { const fs = require("fs"), path = require("path"); try { return JSON.parse(stripBom(fs.readFileSync(path.join(darknodeHome(), name), "utf8"))); } catch (_) { return def === undefined ? null : def; } }
-function writeGlobal(name, obj) { const fs = require("fs"), path = require("path"); try { const p = path.join(darknodeHome(), name); fs.writeFileSync(p, JSON.stringify(obj, null, 2)); try { fs.chmodSync(p, 0o600); } catch (_) {} return true; } catch (_) { return false; } } // 0600: tokens are secrets
+function writeGlobal(name, obj) { const fs = require("fs"), path = require("path"); try { const p = path.join(darknodeHome(), name); fs.writeFileSync(p, JSON.stringify(obj, null, 2), { mode: 0o600 }); try { fs.chmodSync(p, 0o600); } catch (_) {} return true; } catch (_) { return false; } } // 0600: tokens are secrets
 
 // Minimal dependency-free HTTP(S) JSON client (the whole CLI ships with zero deps).
 function httpReq(opts) {
@@ -1217,159 +1215,31 @@ function httpReq(opts) {
     if (data != null) req.write(data); req.end();
   });
 }
-function openBrowser(url) {
-  const cp = require("child_process"), p = process.platform;
-  try {
-    if (p === "win32") cp.spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true }).unref();
-    else cp.spawn(p === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
-  } catch (_) {}
-}
 
-// ---- Firebase Identity Toolkit REST (verifies the user against the project) ----
-// Bundled PUBLIC config for the Darknode web project — a Firebase web apiKey only
-// identifies the project, it is not a secret (it ships in the website's JS too).
-// This makes `darknode login` work out-of-the-box with the website's accounts; a
-// ~/.darknode/firebase.json overrides any field (e.g. to point at your own project).
-const DEFAULT_FIREBASE = { apiKey: "AIzaSyD3CJO7PLQdRvPOWDqehSlRwEeA5odCTDE", authDomain: "sentinel-b4194.firebaseapp.com", projectId: "sentinel-b4194" };
-function firebaseCfg() { return Object.assign({}, DEFAULT_FIREBASE, readGlobal("firebase.json", {}) || {}); }
-function firebaseReady(c) { c = c || firebaseCfg(); return !!(c && c.apiKey); }
-async function firebaseSignInWithIdp(providerId, idpToken) {
-  const c = firebaseCfg(); if (!c.apiKey) throw new Error("no Firebase apiKey configured");
-  const postBody = providerId === "google.com" ? ("id_token=" + idpToken + "&providerId=google.com") : ("access_token=" + idpToken + "&providerId=github.com");
-  const r = await httpReq({ url: "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=" + encodeURIComponent(c.apiKey), method: "POST", headers: { "Content-Type": "application/json" }, body: { requestUri: "http://localhost", postBody, returnSecureToken: true, returnIdpCredential: true } });
-  if (!r.json || r.json.error) throw new Error((r.json && r.json.error && r.json.error.message) || ("Firebase sign-in failed (HTTP " + r.status + ") — is the provider enabled in the console?"));
-  return r.json; // { idToken, refreshToken, localId, email, displayName/fullName, federatedId }
-}
-async function firebaseLookup(idToken) { const c = firebaseCfg(); const r = await httpReq({ url: "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(c.apiKey), method: "POST", headers: { "Content-Type": "application/json" }, body: { idToken } }); return r.json && r.json.users && r.json.users[0]; }
-async function firebaseRefresh(refreshToken) { const c = firebaseCfg(); const r = await httpReq({ url: "https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(c.apiKey), method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(refreshToken) }); return r.json; }
-
-// ---- provider flows ----
-function ghCliToken() { try { const r = require("child_process").spawnSync("gh", ["auth", "token"], { encoding: "utf8", timeout: 6000 }); if (!r.error && r.status === 0) { const t = (r.stdout || "").trim(); if (t) return t; } } catch (_) {} return null; }
-async function githubDeviceFlow(clientId, log) {
-  const dc = await httpReq({ url: "https://github.com/login/device/code", method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" }, body: "client_id=" + encodeURIComponent(clientId) + "&scope=" + encodeURIComponent("read:user user:email") });
-  if (!dc.json || !dc.json.device_code) throw new Error("GitHub device-code request failed — check githubClientId (and that Device Flow is enabled on the OAuth app)");
-  const { device_code, user_code, verification_uri, interval, expires_in } = dc.json;
-  log("open " + cyan(verification_uri) + " and enter code " + bold(user_code));
-  openBrowser(verification_uri);
-  const started = Date.now(); let wait = (interval || 5) * 1000;
-  while (Date.now() - started < (expires_in || 900) * 1000) {
-    await new Promise((r) => setTimeout(r, wait));
-    const tk = await httpReq({ url: "https://github.com/login/oauth/access_token", method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" }, body: "client_id=" + encodeURIComponent(clientId) + "&device_code=" + encodeURIComponent(device_code) + "&grant_type=urn:ietf:params:oauth:grant-type:device_code" });
-    const j = tk.json || {};
-    if (j.access_token) return j.access_token;
-    if (j.error === "authorization_pending") continue;
-    if (j.error === "slow_down") { wait += 5000; continue; }
-    if (j.error) throw new Error("GitHub: " + (j.error_description || j.error));
-  }
-  throw new Error("GitHub device login timed out");
-}
-async function googleLoopbackFlow(clientId, clientSecret, log) {
-  const http = require("http"), crypto = require("crypto");
-  // state + PKCE: without them any local process or web page could hand this listener its
-  // own auth code and sign the user in as someone else (login CSRF).
-  const state = crypto.randomBytes(16).toString("hex"), verifier = crypto.randomBytes(32).toString("base64url");
-  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
-  return await new Promise((resolve, reject) => {
-    let done = false;
-    const server = http.createServer(async (req, res) => {
-      try {
-        const u = new URL(req.url, "http://127.0.0.1"); const code = u.searchParams.get("code"), err = u.searchParams.get("error");
-        if ((code || err) && u.searchParams.get("state") !== state) { res.writeHead(400, { "Content-Type": "text/plain" }); return res.end("Login request did not come from this sign-in."); }
-        if (err) { res.writeHead(200, { "Content-Type": "text/plain" }); res.end("Login failed: " + err); done = true; server.close(); return reject(new Error("Google: " + err)); }
-        if (!code) { res.end("Waiting…"); return; }
-        res.writeHead(200, { "Content-Type": "text/html" });
-        res.end("<!doctype html><meta charset=utf-8><body style='font-family:-apple-system,sans-serif;background:#0b1220;color:#eaf0fb;display:flex;height:100vh;margin:0;align-items:center;justify-content:center'><div style='text-align:center'><h2 style='margin:0 0 8px'>Nexus — signed in</h2><p style='color:#8ca0c4'>You can close this tab and return to the terminal.</p></div>");
-        const port = server.address().port; done = true; server.close();
-        const tk = await httpReq({ url: "https://oauth2.googleapis.com/token", method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "code=" + encodeURIComponent(code) + "&client_id=" + encodeURIComponent(clientId) + "&client_secret=" + encodeURIComponent(clientSecret) + "&redirect_uri=" + encodeURIComponent("http://127.0.0.1:" + port) + "&grant_type=authorization_code&code_verifier=" + encodeURIComponent(verifier) });
-        if (!tk.json || !tk.json.id_token) return reject(new Error("Google token exchange failed" + (tk.json && tk.json.error ? ": " + (tk.json.error_description || tk.json.error) : "")));
-        resolve(tk.json.id_token);
-      } catch (e) { reject(e); }
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port, redirect = "http://127.0.0.1:" + port;
-      const url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=" + encodeURIComponent(clientId) + "&redirect_uri=" + encodeURIComponent(redirect) + "&scope=" + encodeURIComponent("openid email profile") + "&access_type=offline&prompt=select_account&state=" + state + "&code_challenge=" + challenge + "&code_challenge_method=S256";
-      log("opening browser to sign in with Google…"); openBrowser(url);
-    });
-    setTimeout(() => { if (done) return; try { server.close(); } catch (_) {} reject(new Error("Google login timed out")); }, 180000);
-  });
-}
-
-function nexusAuth() { return readGlobal("auth.json", null); }
+// ---- Darknode sign-in (lib/nexus/login-code.js) ----
+const readAuthFile = () => readGlobal("auth.json", null);
+function nexusAuth() { return require("./lib/nexus/login-code").readSignIn(readAuthFile, (a) => writeGlobal("auth.json", a)); }
+function nexusSignedOut() { writeGlobal("auth.json", { again: true }); } // the server no longer knows this key
+const notSignedIn = () => { nexusAuth(); return require("./lib/nexus/login-code").signInAgain(readAuthFile); };
 function nexusLogout() { const fs = require("fs"), path = require("path"); try { fs.unlinkSync(path.join(darknodeHome(), "auth.json")); return true; } catch (_) { return false; } }
-async function nexusLogin(provider, log) {
-  log = log || ((s) => console.log("  " + s));
-  const c = firebaseCfg();
-  if (!firebaseReady(c)) { log(red("Firebase isn't configured yet.")); log("Save your web config to " + cyan(require("path").join(darknodeHome(), "firebase.json")) + " — see " + cyan("darknode login --help")); return { ok: false, needConfig: true }; }
-  provider = (provider || "").toLowerCase();
-  let idpToken, providerId;
-  if (provider === "github" || provider === "gh") {
-    providerId = "github.com";
-    let tok = ghCliToken();
-    if (tok) log(green("using your GitHub CLI session"));
-    else { if (!c.githubClientId) throw new Error("no gh CLI session and no githubClientId in firebase.json — run `gh auth login`, or add githubClientId"); tok = await githubDeviceFlow(c.githubClientId, log); }
-    idpToken = tok;
-  } else if (provider === "google" || provider === "g") {
-    providerId = "google.com";
-    if (!c.googleClientId || !c.googleClientSecret) throw new Error("googleClientId/googleClientSecret not set in firebase.json (see `darknode login --help`)");
-    idpToken = await googleLoopbackFlow(c.googleClientId, c.googleClientSecret, log);
-  } else throw new Error("usage: login google | login github");
-  log("verifying with Firebase…");
-  const fb = await firebaseSignInWithIdp(providerId, idpToken);
-  const user = { provider: providerId, email: fb.email || "", name: fb.displayName || fb.fullName || "", uid: fb.localId, idToken: fb.idToken, refreshToken: fb.refreshToken, ts: Date.now() };
-  writeGlobal("auth.json", user);
-  log(green("signed in as ") + (user.name || user.email || user.uid) + gray("  (" + providerId.replace(".com", "") + ")"));
-  return { ok: true, user };
-}
-// URL of the server-side pairing exchange (Firebase Function `pair`). Overridable
-// via ~/.darknode/firebase.json `pairUrl`; defaults to the project's deployed URL.
-function pairExchangeUrl() { const c = firebaseCfg(); return c.pairUrl || ("https://us-central1-" + (c.projectId || "sentinel-b4194") + ".cloudfunctions.net/pair"); }
-// A website pairing code is a 16-char Crockford-ish token (A-Z, 2-9; no I/O/0/1),
-// optionally dash-grouped. A legacy Firebase refresh token is far longer and mixed-case.
-function looksLikePairCode(s) { const t = String(s || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase(); return /^[A-HJ-NP-Z2-9]{12,24}$/.test(t); }
-async function pairExchange(code) {
-  const url = pairExchangeUrl();
-  const norm = String(code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  const r = await httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body: { code: norm } });
-  if (r.status === 200 && r.json && r.json.uid) return r.json; // { uid, email, name, apiKey }
-  const msg = (r.json && r.json.error) || ("exchange failed (HTTP " + r.status + ")");
-  throw new Error(msg);
-}
-// Primary login: paste the one-time code from the website's Settings → Nexus CLI.
-// The code is exchanged server-side for the account identity + a REVOCABLE Darknode
-// API key — the Firebase refresh token is never handed out. (Codes that look like a
-// legacy refresh token still work via the old path, for a clean transition.)
+// The one-time code from the Deck's Settings > Nexus CLI (lib/nexus/login-code.js).
 async function nexusLoginCode(code, log) {
   log = log || ((s) => console.log("  " + s));
-  code = (code || "").trim();
-  if (!code) throw new Error("paste the code from the website — Settings → Nexus CLI");
-  log("verifying your code…");
-  if (looksLikePairCode(code)) {
-    let res; try { res = await pairExchange(code); } catch (e) { throw new Error(e.message || "that code didn't work — copy a fresh one from the website (Settings → Nexus CLI)"); }
-    const user = { provider: "code", email: res.email || "", name: res.name || "", uid: res.uid || "", apiKey: res.apiKey || "", ts: Date.now() };
-    writeGlobal("auth.json", user);
-    log(green("signed in as ") + (user.name || user.email || user.uid || "your account"));
-    return { ok: true, user };
-  }
-  // Legacy path: the code is a Firebase refresh token (pre-pairing website versions).
-  if (!firebaseCfg().apiKey) throw new Error("no Firebase apiKey configured");
-  let tok; try { tok = await firebaseRefresh(code); } catch (e) { throw new Error("could not reach Firebase (" + e.message + ")"); }
-  if (!tok || !tok.id_token) throw new Error("that code didn't work — copy a fresh one from the website (Settings → Nexus CLI)");
-  let info = null; try { info = await firebaseLookup(tok.id_token); } catch (_) {}
-  const user = { provider: "code", email: (info && info.email) || "", name: (info && info.displayName) || "", uid: tok.user_id || (info && info.localId) || "", idToken: tok.id_token, refreshToken: tok.refresh_token || code, ts: Date.now() };
-  writeGlobal("auth.json", user);
-  log(green("signed in as ") + (user.name || user.email || user.uid || "your account"));
+  const { signInWithCode } = require("./lib/nexus/login-code");
+  const user = await signInWithCode(code, { api: process.env.DARKNODE_API, post: (url, body) => httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body }) });
+  if (!writeGlobal("auth.json", user)) throw new Error("Signed in, but could not save it in " + darknodeHome() + ". Check that folder and try again with a new code.");
+  log(green("signed in as ") + (user.name || user.email || "your account"));
   return { ok: true, user };
 }
 function loginHelp() {
   banner(); h1("Nexus login");
-  console.log("  The easy way — no OAuth setup, same account as the website:\n");
-  console.log("  " + bold("1.") + " Sign in at the Darknode website (Google, GitHub, or email).");
-  console.log("  " + bold("2.") + " Open " + bold("Settings → Nexus CLI") + " and copy your code.");
+  console.log("  Connects Nexus to your darknode.ai account:\n");
+  console.log("  " + bold("1.") + " Sign in at https://darknode.ai.");
+  console.log("  " + bold("2.") + " Open " + bold("Settings → Nexus CLI") + ", create a code and copy it. It works once, for 5 minutes.");
   console.log("  " + bold("3.") + " Here, run " + cyan("darknode login") + gray(" (it will prompt) — or ") + cyan("darknode login <code>") + gray(" — and paste it."));
   console.log("     " + gray("In the Nexus TUI: type ") + cyan("/login <code>") + gray(". Check with ") + cyan("darknode whoami") + gray("."));
-  console.log("\n  " + gray("Advanced: ") + cyan("darknode login google") + gray(" / ") + cyan("github") + gray(" do a direct OAuth flow — that path needs your own keys in ") + require("path").join(darknodeHome(), "firebase.json") + gray(" (googleClientId/Secret, githubClientId). Most people should use the code above instead.") + "\n");
+  console.log();
 }
-function loginConfigWrite(kv) { const cur = firebaseCfg() || {}; let n = 0; for (const p of kv) { const i = p.indexOf("="); if (i > 0) { cur[p.slice(0, i)] = p.slice(i + 1); n++; } } writeGlobal("firebase.json", cur); console.log("  " + green("saved " + n + " field(s) → ") + require("path").join(darknodeHome(), "firebase.json")); }
 
 // ---- Ollama auto-install + model pull (first-run "download everything" flow) ----
 function ollamaReachable() { return new Promise((res) => { const r = require("http").get({ host: ollamaAddr().host, port: ollamaAddr().port, path: "/api/tags", timeout: 1500 }, () => res(true)); r.on("error", () => res(false)); r.on("timeout", () => { r.destroy(); res(false); }); }); }
@@ -2815,7 +2685,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // reached 726 turns / 794K context / one context that never reset).
     let carryNote = "";
     let localReplay = []; // ollama history rebuilt from a restored transcript (oMsgs itself is never persisted)
-    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false; let _lastEscTs = 0;
+    let expanded = false, mode = 1, runningShells = 0, activeAgents = 0, scroll = 0, menuSel = 0, mouseOn = false; let _lastEscTs = 0, _stopTs = 0;
     // ---- Agents panel (lib/cli/agents.js): a live list of sub-agents under the
     // prompt bar. `agents` is the registry (one entry per sub-agent, kept after
     // it finishes); `agentSel` is the focused row while the panel has the
@@ -2915,10 +2785,11 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         ? "sandbox on (" + w.sandbox.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (w.sandbox.writable ? ", and writes only this project, the temp dir and its own state." : ", and can't write this project.") + gray(" Network stays open. /sandbox to change.")
         : yellow("sandbox unavailable: " + w.why) + gray(" — this engine runs unsandboxed. /sandbox off hides this note.") });
     };
+    { const again = notSignedIn(); if (again) { transcript.push({ role: "system", text: again }); nexusLogout(); } } // said once
     if (settingsStore.corrupt) transcript.push({ role: "system", text: "your settings file (~/.nexus/settings.json) was unreadable, so Nexus started with defaults. The old file was kept as " + settingsStore.corrupt + " — fix it and copy it back to restore your settings." });
     // Signed in to Darknode: let the site owner's admin panel count this account as a Nexus user
     // (version + OS, at most every 6 hours; /shareusage off). Fire and forget.
-    setTimeout(() => { try { const _fb = firebaseCfg() || {}; require("./lib/nexus/usage-ping").pingUsage({ readAuth: nexusAuth, saveAuth: (a) => writeGlobal("auth.json", a), refresh: firebaseRefresh, post: (url, body, headers) => httpReq({ url, method: "POST", body, headers, timeout: 8000 }), readState: () => readGlobal("usage-ping.json", {}), writeState: (st) => writeGlobal("usage-ping.json", st), version: VERSION, platform: process.platform, env: process.env, enabled: S.shareUsage !== false, api: _fb.apiUrl }).catch(() => {}); } catch (_) {} }, 3000).unref();
+    setTimeout(() => { try { require("./lib/nexus/usage-ping").pingUsage({ readAuth: nexusAuth, signedOut: nexusSignedOut, post: (url, body, headers) => httpReq({ url, method: "POST", body, headers, timeout: 8000 }), readState: () => readGlobal("usage-ping.json", {}), writeState: (st) => writeGlobal("usage-ping.json", st), version: VERSION, platform: process.platform, env: process.env, enabled: S.shareUsage !== false }).catch(() => {}); } catch (_) {} }, 3000).unref();
     try { const _a = settingsStore.getSaved("aliases"); if (_a && typeof _a === "object" && !Array.isArray(_a)) aliases = _a; } catch (_) {}
     // Per-project command history, loaded from disk (dedup + capped) and driven
     // by the pure ComposerModel. `history`/`hIdx` stay as compatibility mirrors.
@@ -3056,7 +2927,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       ["/stats", "codebase overview: files, lines & languages, largest files"],
       ["/deps", "dependency hygiene: unused + undeclared package imports"],
       ["/env", "env-var audit: used-but-undocumented vs .env.example"],
-      ["/login", "sign in: /login <code from the website> (or /login google|github)"], ["/logout", "sign out of Nexus"], ["/whoami", "show the signed-in account"], ["/setup", "install Ollama + pull a local model"],
+      ["/login", "sign in to Darknode: /login <code from the Deck, Settings, Nexus CLI>"], ["/logout", "sign out of Nexus"], ["/whoami", "show the signed-in account"], ["/setup", "install Ollama + pull a local model"],
       ["/restart", "save session, restart Nexus with latest code, resume where you left off"],
       ["/update", "check for & install a newer Nexus (/update apply to install now)"],
       ["/autoupdate", "auto-update on launch: /autoupdate on | check | off"],
@@ -3846,7 +3717,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     let curBranch = "main"; // conversation branch (session branching)
     const imgPaths = new Map(); // [Image#N] -> the image file it stands for (dropped path or Ctrl+V capture), resolved at submit
     let nextQueue = []; // /next queue — prompts to run after the current turn (declared here so the status bar can show the count)
-    let curTurnFromQueue = false, _nextFromQueue = false; // is the running turn itself a drained queued prompt? (so a second Ctrl+X can't abort the queue the first press launched)
     // Clickable status buttons (mouse) — one-tap access to cost/usage & more,
     // instead of only the passive metrics line. Each runs its slash command.
     const NAV_BUTTONS = [["Cost", "/status"], ["Savings", "/savings"], ["Models", "/models"], ["Settings", "/settings"], ["Help", "/help"]];
@@ -4397,7 +4267,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (nxt.startsWith("/")) { let cmd = nxt; if (!/\s/.test(nxt)) { const mm = fuzzyCmds(nxt); if (mm.length) cmd = mm[0][0]; } handleSlash(cmd); render(); }
       else if (nxt[0] === "!" && nxt.length > 1) { runBang(nxt.slice(1).trim()); render(); }
       else if (noteText(nxt) !== null) { addMemory(noteText(nxt)); render(); }
-      else { _nextFromQueue = true; submit(nxt); return; }
+      else { submit(nxt); return; }
       // A command, ! or # entry finishes without a turn, so nothing else would
       // wake the queue: keep draining (drainNext itself waits if the command
       // started a turn or a compaction, which re-drain when they finish).
@@ -4534,11 +4404,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       const relOf = (p) => { try { return path.relative(cwd, path.resolve(cwd, p)); } catch (_) { return null; } };
       const ckTree = nexusCheckpoint(cwd); // every engine can now modify files, so always checkpoint (null if not a git repo)
       let ckObj = null; if (ckTree) { ckObj = { tree: ckTree, label: oneline(text, 40), ts: Date.now() }; checkpoints.push(ckObj); }
-      busy = true; busyStart = Date.now(); busyWord = ""; sess.liveOut = 0; curTurnFromQueue = _nextFromQueue; _nextFromQueue = false; setTitle("● " + (sessionTitle || "Nexus"));
+      busy = true; busyStart = Date.now(); busyWord = ""; sess.liveOut = 0; setTitle("● " + (sessionTitle || "Nexus"));
       ctl = makeCtl(); // local engine checks .stopped; claude overrides .kill with a process kill
       startTick(); render();
       const finish = (res) => {
         for (const it of block.items) if (it.type === "tool" && it.status === "run") { it.status = res && res.interrupted ? "err" : "ok"; it.interrupted = !!(res && res.interrupted); it.end = Date.now(); }
+        const sentNow = !!(ctl && ctl.sendNow); // stopped by Ctrl+X / Ctrl+S to run the next prompt
         runningShells = 0; activeAgents = 0; ctl = null;
         const bgCut = (res && !res.interrupted && res.bgCut) || 0; // Claude Code exited with background agents mid-task
         for (const rg of agents) if (rg.status === "run" && rg.native === false) finishAgent(rg, (res && res.interrupted) || bgCut ? "stopped" : "ok"); // any Claude sub-agent still open when the turn ends
@@ -4579,11 +4450,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         // into the composer (editable, ready to resend) and remove the empty exchange
         // from the transcript instead of leaving it parked in the chat.
         if (res && res.interrupted) {
+          _stopTs = Date.now();
           while (transcript.length && transcript[transcript.length - 1].role === "system" && /^interrupting current turn/.test(transcript[transcript.length - 1].text || "")) transcript.pop();
           const producedReal = stat.files.size > 0 || stat.cmds > 0
             || block.items.some((i) => i.type === "tool")
             || block.items.some((i) => i.type === "text" && i.full && i.full.trim() && !/^\((interrupted|no output)\)$/.test(i.full.trim()));
-          if (!producedReal && !input.trim()) {
+          if (!producedReal && !sentNow && !input.trim()) { // after a send-now the box stays empty: the next Ctrl+X would send this prompt again
             const bi = transcript.lastIndexOf(block);
             if (bi >= 0) {
               transcript.splice(bi, 1);
@@ -6307,17 +6179,15 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/init") { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"), cfg = path.join(dir, "config.json"); const made = []; if (!fs.existsSync(md)) { fs.writeFileSync(md, "# Nexus project instructions\n\nNexus loads this file every session.\n\n## Project\n- (describe your project)\n\n## Conventions\n- (style, patterns to follow)\n\n## Build / run / test\n- (commands)\n"); made.push("NEXUS.md"); } if (!fs.existsSync(cfg)) { fs.writeFileSync(cfg, JSON.stringify({ engine, model: "" }, null, 2) + "\n"); made.push("config.json"); } secureNexus(cwd); if (gitignoreNexus(cwd)) made.push(".gitignore"); transcript.push({ role: "system", text: made.length ? "initialized .nexus/ (" + made.join(", ") + ") — edit NEXUS.md to give Nexus project context" : ".nexus/ already exists" }); } catch (e) { transcript.push({ role: "system", text: "init failed: " + e.message }); } }
       else if (cmd === "/login") {
         const a0 = (arg || "").trim();
-        if (!a0) { const a = nexusAuth(); transcript.push({ role: "system", text: (a ? "signed in as " + (a.name || a.email || a.uid) + "\n" : "") + "paste your code from the website (Settings → Nexus CLI): type  /login <code>\n(advanced: /login google or /login github)" }); }
+        if (!a0) { const a = nexusAuth(); transcript.push({ role: "system", text: (a ? "signed in as " + (a.name || a.email || "your account") + "\n" : "") + "to sign in, create a code in the Deck (darknode.ai): Settings, Nexus CLI. Then type  /login <code>" }); }
         else {
-          const isProv = ["google", "g", "github", "gh"].includes(a0.toLowerCase());
-          const blk = { role: "system", text: isProv ? "/login " + a0 + "…" : "verifying your code…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render();
+          const blk = { role: "system", text: "verifying your code…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render();
           const log = (s) => { blk.text += "\n" + s; render(); };
-          const p = isProv ? nexusLogin(a0.toLowerCase(), log) : nexusLoginCode(a0, log);
-          p.then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); });
+          nexusLoginCode(a0, log).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); });
         }
       }
       else if (cmd === "/logout") transcript.push({ role: "system", text: nexusLogout() ? "signed out." : "was not signed in." });
-      else if (cmd === "/whoami") { const a = nexusAuth(); transcript.push({ role: "system", text: a ? (a.name || a.email || a.uid) + "  (" + String(a.provider).replace(".com", "") + ")" : "not signed in — /login google or /login github" }); }
+      else if (cmd === "/whoami") { const a = nexusAuth(); transcript.push({ role: "system", text: a ? (a.name || a.email || "signed in") + (a.name && a.email ? "  (" + a.email + ")" : "") : notSignedIn() || "not signed in. Create a code in the Deck (Settings, Nexus CLI), then type /login <code>" }); }
       else if (cmd === "/setup") { const blk = { role: "system", text: "checking setup…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const log = (s) => { blk.text += "\n" + s; render(); }; nexusSetup({ log, auto: true }).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); }); }
       else if (cmd === "/model") {
         const eng = ENGINES[engine] || {};
@@ -7060,6 +6930,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       // ---- Esc dismisses an open popup before the composer's own Esc handling ----
       if (s === "\x1b" && navOpen) { navOpen = false; render(); return; }
       if (s === "\x1b" && argMatches().length) { const sp = input.indexOf(" "); if (sp > 0) { input = input.slice(0, sp) + " "; curPos = input.length; } menuSel = 0; render(); return; }
+      // Extra Escs right after a stop belong to that stop: two of them must not rewind the
+      // turn's files or clear the prompt that just came back. One quiet second ends this.
+      if (s === "\x1b" && !busy && !slashMatches().length && Date.now() - _stopTs < 1000) { _stopTs = Date.now(); _lastEscTs = 0; render(); return; }
       // Esc on an idle empty buffer closes the last pop-up info panel — one flagged
       // dismissable (/help, /keys, /settings…), like closing an overlay in Claude Code.
       // Other command output stays in the transcript, /export and the saved session.
@@ -7112,12 +6985,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           if (v && isInstant(v)) { handleSlash(v); render(); return; }
           if (v) nextQueue.unshift(v);
           if (!nextQueue.length) { pasteNotice = "nothing to send yet — type a prompt, then Ctrl+X/Ctrl+S to run it now"; render(); return; }
-          // Interrupt ONLY the original turn. Once the first press has started the
-          // queue flushing, the running turn is itself a queued prompt — a second
-          // press must not kill it, or it would cancel the message it just launched.
-          // A NEWLY typed draft is an explicit "send this now", so it always interrupts.
-          if (curTurnFromQueue && !v) { pasteNotice = "already running your queue — " + nextQueue.length + " in line"; }
-          else if (ctl && ctl.kill) { ctl.kill(); transcript.push({ role: "system", text: "sending the next queued prompt now — interrupting the current turn" }); }
+          // Every press stops whatever is running and starts the next prompt in line, as often
+          // as the user wants. A press while the turn is still stopping adds nothing new.
+          if (ctl && ctl.kill) { const again = ctl.sendNow; ctl.sendNow = true; ctl.kill(); if (!again) transcript.push({ role: "system", text: "sending the next queued prompt now — interrupting the current turn" }); }
           render(); return;
         }
         // the menu stays usable mid-turn: Esc dismisses it (not the turn), Tab
@@ -7179,7 +7049,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           const _am = argMatches(), _part = input.indexOf(" ") > 0 ? input.slice(input.indexOf(" ") + 1).trim() : ""; // the argument menu as the user saw it
           let t = (eff.text || "").trim(); input = ""; curPos = 0; composer.text = ""; composer.cursor = 0; const pick = menuSel; menuSel = 0;
           if (_am.length && !/\s/.test(_part) && (pick > 0 || (_part && !/^\d+$/.test(_part) && !_am.some((it) => it[0].toLowerCase() === _part.toLowerCase())))) t = t.slice(0, t.indexOf(" ")) + " " + (_am[pick] || _am[0])[0]; // Enter takes the highlighted argument (typed "/engine gem" runs gemini), unless what you typed is already exact or a number
-          curTurnFromQueue = false; // a directly-typed action is never a drained queued prompt (keeps Ctrl+X able to interrupt it)
           if (/^\/(exit|quit|q)$/i.test(t)) { cleanup(); resolve(); return; }
           if (t.startsWith("/")) { let cmd = t; if (!/\s/.test(t)) { const mm = fuzzyCmds(t); if (mm.length) cmd = (mm[pick] || mm[0])[0]; } handleSlash(cmd); render(); return; }
           if (t[0] === "!" && t.length > 1) { runBang(t.slice(1).trim()); render(); return; }
