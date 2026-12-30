@@ -5,6 +5,11 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ## [Unreleased] — since 2.46.3
 
+### 2026-12-30
+- `/login` works again. It takes a one-time code from the Deck (Settings, Nexus
+  CLI). The service that used to accept codes was never running, and the hints
+  pointed at Google and GitHub sign-in, which need your own keys.
+
 ### 2026-12-27
 - `/marketplace list` shows installed packages, and install and remove refuse
   names that are not one plain folder name (#49).

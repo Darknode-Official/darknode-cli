@@ -193,7 +193,7 @@ From a shell (Linux and macOS): nexus bg starts a session in the background, nex
 - `/stats` — codebase overview: files, lines & languages, largest files (opens in the side panel)
 - `/deps` — dependency hygiene: unused + undeclared package imports
 - `/env` — env-var audit: used-but-undocumented vs .env.example
-- `/login` — sign in: /login <code from the website> (or /login google|github)
+- `/login` — sign in to Darknode: /login <code from the Deck, Settings, Nexus CLI>
 - `/logout` — sign out of Nexus
 - `/whoami` — show the signed-in account
 - `/setup` — install Ollama + pull a local model

@@ -946,7 +946,7 @@ async function cliRun(args, gate) {
     else if (a0 === "config") loginConfigWrite(rest.slice(1));
     else if (a0 === "status" || a0 === "whoami") { const a = nexusAuth(); console.log(a ? "  " + green("signed in as ") + (a.name || a.email || a.uid) : "  " + gray("not signed in — paste your code: `darknode login` (see `darknode login --help`)")); }
     else if (["google", "g", "github", "gh"].includes(a0)) { try { await nexusLogin(a0); } catch (e) { console.log("  " + red(e.message)); } }
-    else { try { const code = rest[0] || await ask("Paste your code from the website (Settings → Nexus CLI):"); await nexusLoginCode(code); } catch (e) { console.log("  " + red(e.message)); } }
+    else { try { const code = rest[0] || await ask("Paste your code from the Deck (Settings, Nexus CLI):"); await nexusLoginCode(code); } catch (e) { console.log("  " + red(e.message)); } }
   }
   else if (cmd === "logout") console.log(nexusLogout() ? "  " + green("signed out.") : "  " + gray("was not signed in."));
   else if (cmd === "whoami") { const a = nexusAuth(); console.log(a ? "  " + (a.name || a.email || a.uid) + gray("  " + String(a.provider).replace(".com", "")) : "  " + gray("not signed in")); }
@@ -1158,7 +1158,7 @@ async function cliRun(args, gate) {
     if (sub === "init") nexusInit();
     else if (sub === "docs" || sub === "doc") nexusDocs(rest[1]);
     else if (sub === "setup") await nexusSetup({ ask, auto: rest.includes("-y") || rest.includes("--yes") });
-    else if (sub === "login") { try { await nexusLogin(rest[1] || "github"); } catch (e) { console.log("  " + red(e.message)); } }
+    else if (sub === "login") { try { if (/^(google|g|github|gh)$/i.test(rest[1] || "")) await nexusLogin(rest[1]); else await nexusLoginCode(rest[1] || await ask("Paste your code from the Deck (Settings, Nexus CLI):")); } catch (e) { console.log("  " + red(e.message)); } }
     else if (sub === "run" || sub === "supervise" || sub === "loop") await nexusRun(rest.slice(1));
     else if (sub === "overnight") await nexusRun(["--overnight"].concat(rest.slice(1)));
     else if (sub === "agents" || sub === "parallel") await nexusAgents(rest.slice(1));
@@ -1200,7 +1200,7 @@ async function cliRun(args, gate) {
 // project, unlike the per-project .nexus/ dir.
 function darknodeHome() { const os = require("os"), path = require("path"), fs = require("fs"); const d = path.join(os.homedir(), ".darknode"); try { fs.mkdirSync(d, { recursive: true }); } catch (_) {} if (!fs.existsSync(d)) { const old = path.join(os.homedir(), ".sentinel"); if (fs.existsSync(old)) return old; } return d; }
 function readGlobal(name, def) { const fs = require("fs"), path = require("path"); try { return JSON.parse(stripBom(fs.readFileSync(path.join(darknodeHome(), name), "utf8"))); } catch (_) { return def === undefined ? null : def; } }
-function writeGlobal(name, obj) { const fs = require("fs"), path = require("path"); try { const p = path.join(darknodeHome(), name); fs.writeFileSync(p, JSON.stringify(obj, null, 2)); try { fs.chmodSync(p, 0o600); } catch (_) {} return true; } catch (_) { return false; } } // 0600: tokens are secrets
+function writeGlobal(name, obj) { const fs = require("fs"), path = require("path"); try { const p = path.join(darknodeHome(), name); fs.writeFileSync(p, JSON.stringify(obj, null, 2), { mode: 0o600 }); try { fs.chmodSync(p, 0o600); } catch (_) {} return true; } catch (_) { return false; } } // 0600: tokens are secrets
 
 // Minimal dependency-free HTTP(S) JSON client (the whole CLI ships with zero deps).
 function httpReq(opts) {
@@ -1240,7 +1240,6 @@ async function firebaseSignInWithIdp(providerId, idpToken) {
   if (!r.json || r.json.error) throw new Error((r.json && r.json.error && r.json.error.message) || ("Firebase sign-in failed (HTTP " + r.status + ") — is the provider enabled in the console?"));
   return r.json; // { idToken, refreshToken, localId, email, displayName/fullName, federatedId }
 }
-async function firebaseLookup(idToken) { const c = firebaseCfg(); const r = await httpReq({ url: "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(c.apiKey), method: "POST", headers: { "Content-Type": "application/json" }, body: { idToken } }); return r.json && r.json.users && r.json.users[0]; }
 async function firebaseRefresh(refreshToken) { const c = firebaseCfg(); const r = await httpReq({ url: "https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(c.apiKey), method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(refreshToken) }); return r.json; }
 
 // ---- provider flows ----
@@ -1310,7 +1309,7 @@ async function nexusLogin(provider, log) {
     idpToken = tok;
   } else if (provider === "google" || provider === "g") {
     providerId = "google.com";
-    if (!c.googleClientId || !c.googleClientSecret) throw new Error("googleClientId/googleClientSecret not set in firebase.json (see `darknode login --help`)");
+    if (!c.googleClientId || !c.googleClientSecret) throw new Error("Google sign-in here needs your own Google keys. Sign in with a code instead. " + require("./lib/nexus/login-code").WHERE);
     idpToken = await googleLoopbackFlow(c.googleClientId, c.googleClientSecret, log);
   } else throw new Error("usage: login google | login github");
   log("verifying with Firebase…");
@@ -1320,51 +1319,20 @@ async function nexusLogin(provider, log) {
   log(green("signed in as ") + (user.name || user.email || user.uid) + gray("  (" + providerId.replace(".com", "") + ")"));
   return { ok: true, user };
 }
-// URL of the server-side pairing exchange (Firebase Function `pair`). Overridable
-// via ~/.darknode/firebase.json `pairUrl`; defaults to the project's deployed URL.
-function pairExchangeUrl() { const c = firebaseCfg(); return c.pairUrl || ("https://us-central1-" + (c.projectId || "sentinel-b4194") + ".cloudfunctions.net/pair"); }
-// A website pairing code is a 16-char Crockford-ish token (A-Z, 2-9; no I/O/0/1),
-// optionally dash-grouped. A legacy Firebase refresh token is far longer and mixed-case.
-function looksLikePairCode(s) { const t = String(s || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase(); return /^[A-HJ-NP-Z2-9]{12,24}$/.test(t); }
-async function pairExchange(code) {
-  const url = pairExchangeUrl();
-  const norm = String(code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  const r = await httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body: { code: norm } });
-  if (r.status === 200 && r.json && r.json.uid) return r.json; // { uid, email, name, apiKey }
-  const msg = (r.json && r.json.error) || ("exchange failed (HTTP " + r.status + ")");
-  throw new Error(msg);
-}
-// Primary login: paste the one-time code from the website's Settings → Nexus CLI.
-// The code is exchanged server-side for the account identity + a REVOCABLE Darknode
-// API key — the Firebase refresh token is never handed out. (Codes that look like a
-// legacy refresh token still work via the old path, for a clean transition.)
+// Primary login: the one-time code from the Deck's Settings > Nexus CLI (lib/nexus/login-code.js).
 async function nexusLoginCode(code, log) {
   log = log || ((s) => console.log("  " + s));
-  code = (code || "").trim();
-  if (!code) throw new Error("paste the code from the website — Settings → Nexus CLI");
-  log("verifying your code…");
-  if (looksLikePairCode(code)) {
-    let res; try { res = await pairExchange(code); } catch (e) { throw new Error(e.message || "that code didn't work — copy a fresh one from the website (Settings → Nexus CLI)"); }
-    const user = { provider: "code", email: res.email || "", name: res.name || "", uid: res.uid || "", apiKey: res.apiKey || "", ts: Date.now() };
-    writeGlobal("auth.json", user);
-    log(green("signed in as ") + (user.name || user.email || user.uid || "your account"));
-    return { ok: true, user };
-  }
-  // Legacy path: the code is a Firebase refresh token (pre-pairing website versions).
-  if (!firebaseCfg().apiKey) throw new Error("no Firebase apiKey configured");
-  let tok; try { tok = await firebaseRefresh(code); } catch (e) { throw new Error("could not reach Firebase (" + e.message + ")"); }
-  if (!tok || !tok.id_token) throw new Error("that code didn't work — copy a fresh one from the website (Settings → Nexus CLI)");
-  let info = null; try { info = await firebaseLookup(tok.id_token); } catch (_) {}
-  const user = { provider: "code", email: (info && info.email) || "", name: (info && info.displayName) || "", uid: tok.user_id || (info && info.localId) || "", idToken: tok.id_token, refreshToken: tok.refresh_token || code, ts: Date.now() };
-  writeGlobal("auth.json", user);
-  log(green("signed in as ") + (user.name || user.email || user.uid || "your account"));
+  const { signInWithCode } = require("./lib/nexus/login-code");
+  const user = await signInWithCode(code, { apiKey: firebaseCfg().apiKey, api: process.env.DARKNODE_API, post: (url, body) => httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body }) });
+  if (!writeGlobal("auth.json", user)) throw new Error("Signed in, but could not save it in " + darknodeHome() + ". Check that folder and try again with a new code.");
+  log(green("signed in as ") + (user.name || user.email || user.uid));
   return { ok: true, user };
 }
 function loginHelp() {
   banner(); h1("Nexus login");
   console.log("  The easy way — no OAuth setup, same account as the website:\n");
-  console.log("  " + bold("1.") + " Sign in at the Darknode website (Google, GitHub, or email).");
-  console.log("  " + bold("2.") + " Open " + bold("Settings → Nexus CLI") + " and copy your code.");
+  console.log("  " + bold("1.") + " Sign in at https://darknode.ai.");
+  console.log("  " + bold("2.") + " Open " + bold("Settings → Nexus CLI") + ", create a code and copy it. It works once, for 5 minutes.");
   console.log("  " + bold("3.") + " Here, run " + cyan("darknode login") + gray(" (it will prompt) — or ") + cyan("darknode login <code>") + gray(" — and paste it."));
   console.log("     " + gray("In the Nexus TUI: type ") + cyan("/login <code>") + gray(". Check with ") + cyan("darknode whoami") + gray("."));
   console.log("\n  " + gray("Advanced: ") + cyan("darknode login google") + gray(" / ") + cyan("github") + gray(" do a direct OAuth flow — that path needs your own keys in ") + require("path").join(darknodeHome(), "firebase.json") + gray(" (googleClientId/Secret, githubClientId). Most people should use the code above instead.") + "\n");
@@ -3051,7 +3019,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       ["/stats", "codebase overview: files, lines & languages, largest files"],
       ["/deps", "dependency hygiene: unused + undeclared package imports"],
       ["/env", "env-var audit: used-but-undocumented vs .env.example"],
-      ["/login", "sign in: /login <code from the website> (or /login google|github)"], ["/logout", "sign out of Nexus"], ["/whoami", "show the signed-in account"], ["/setup", "install Ollama + pull a local model"],
+      ["/login", "sign in to Darknode: /login <code from the Deck, Settings, Nexus CLI>"], ["/logout", "sign out of Nexus"], ["/whoami", "show the signed-in account"], ["/setup", "install Ollama + pull a local model"],
       ["/restart", "save session, restart Nexus with latest code, resume where you left off"],
       ["/update", "check for & install a newer Nexus (/update apply to install now)"],
       ["/autoupdate", "auto-update on launch: /autoupdate on | check | off"],
@@ -6299,7 +6267,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/init") { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"), cfg = path.join(dir, "config.json"); const made = []; if (!fs.existsSync(md)) { fs.writeFileSync(md, "# Nexus project instructions\n\nNexus loads this file every session.\n\n## Project\n- (describe your project)\n\n## Conventions\n- (style, patterns to follow)\n\n## Build / run / test\n- (commands)\n"); made.push("NEXUS.md"); } if (!fs.existsSync(cfg)) { fs.writeFileSync(cfg, JSON.stringify({ engine, model: "" }, null, 2) + "\n"); made.push("config.json"); } secureNexus(cwd); if (gitignoreNexus(cwd)) made.push(".gitignore"); transcript.push({ role: "system", text: made.length ? "initialized .nexus/ (" + made.join(", ") + ") — edit NEXUS.md to give Nexus project context" : ".nexus/ already exists" }); } catch (e) { transcript.push({ role: "system", text: "init failed: " + e.message }); } }
       else if (cmd === "/login") {
         const a0 = (arg || "").trim();
-        if (!a0) { const a = nexusAuth(); transcript.push({ role: "system", text: (a ? "signed in as " + (a.name || a.email || a.uid) + "\n" : "") + "paste your code from the website (Settings → Nexus CLI): type  /login <code>\n(advanced: /login google or /login github)" }); }
+        if (!a0) { const a = nexusAuth(); transcript.push({ role: "system", text: (a ? "signed in as " + (a.name || a.email || a.uid) + "\n" : "") + "to sign in, create a code in the Deck (darknode.ai): Settings, Nexus CLI. Then type  /login <code>" }); }
         else {
           const isProv = ["google", "g", "github", "gh"].includes(a0.toLowerCase());
           const blk = { role: "system", text: isProv ? "/login " + a0 + "…" : "verifying your code…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render();
@@ -6309,7 +6277,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
       }
       else if (cmd === "/logout") transcript.push({ role: "system", text: nexusLogout() ? "signed out." : "was not signed in." });
-      else if (cmd === "/whoami") { const a = nexusAuth(); transcript.push({ role: "system", text: a ? (a.name || a.email || a.uid) + "  (" + String(a.provider).replace(".com", "") + ")" : "not signed in — /login google or /login github" }); }
+      else if (cmd === "/whoami") { const a = nexusAuth(); transcript.push({ role: "system", text: a ? (a.name || a.email || a.uid) + "  (" + String(a.provider).replace(".com", "") + ")" : "not signed in. Create a code in the Deck (Settings, Nexus CLI), then type /login <code>" }); }
       else if (cmd === "/setup") { const blk = { role: "system", text: "checking setup…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const log = (s) => { blk.text += "\n" + s; render(); }; nexusSetup({ log, auto: true }).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); }); }
       else if (cmd === "/model") {
         const eng = ENGINES[engine] || {};
