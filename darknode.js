@@ -946,7 +946,7 @@ async function cliRun(args, gate) {
     else if (a0 === "status" || a0 === "whoami") { const a = nexusAuth(); console.log(a ? "  " + green("signed in as ") + (a.name || a.email || "your account") : "  " + gray(notSignedIn() || "not signed in — paste your code: `darknode login` (see `darknode login --help`)")); }
     else { try { const code = rest[0] || await ask("Paste your code from the Deck (Settings, Nexus CLI):"); await nexusLoginCode(code); } catch (e) { console.log("  " + red(e.message)); } }
   }
-  else if (cmd === "logout") console.log(nexusLogout() ? "  " + green("signed out.") : "  " + gray("was not signed in."));
+  else if (cmd === "logout") console.log(nexusLogout() ? "  " + green(SIGNED_OUT_HERE) : "  " + gray("was not signed in."));
   else if (cmd === "whoami") { const a = nexusAuth(); console.log(a ? "  " + (a.name || a.email || "signed in") + (a.name && a.email ? gray("  " + a.email) : "") : "  " + gray(notSignedIn() || "not signed in")); }
   else if (cmd === "policy") {
     if (rest[0] === "init") { const fs = require("fs"), path = require("path"); const dir = path.join(process.cwd(), ".nexus"), f = path.join(dir, "policy.json"); if (fs.existsSync(f)) console.log("  " + yellow(".nexus/policy.json already exists — not overwriting")); else { ensureNexusDir(process.cwd()); fs.writeFileSync(f, JSON.stringify(POLICY_DEFAULTS, null, 2) + "\n"); console.log("  " + green("created ") + ".nexus/policy.json" + gray(" — a starting policy; tighten protected paths, denied commands, and limits, then ") + cyan("darknode policy") + gray(" to review")); } return; }
@@ -1221,12 +1221,18 @@ const readAuthFile = () => readGlobal("auth.json", null);
 function nexusAuth() { return require("./lib/nexus/login-code").readSignIn(readAuthFile, (a) => writeGlobal("auth.json", a)); }
 function nexusSignedOut() { writeGlobal("auth.json", { again: true }); } // the server no longer knows this key
 const notSignedIn = () => { nexusAuth(); return require("./lib/nexus/login-code").signInAgain(readAuthFile); };
+const SIGNED_OUT_HERE = "signed out on this computer. To remove it from your account too, open the Deck (darknode.ai): Settings, Nexus CLI.";
 function nexusLogout() { const fs = require("fs"), path = require("path"); try { fs.unlinkSync(path.join(darknodeHome(), "auth.json")); return true; } catch (_) { return false; } }
+// A line to edit with the suggestion already in it. null = cancelled with Ctrl+C or Ctrl+D.
+function askComputerName(suggested) {
+  console.log("\n  " + require("./lib/nexus/login-code").NAME_QUESTION);
+  return new Promise((res) => { const r = rl(); r.on("close", () => res(null)); r.question(cyan("  Computer name: "), (a) => { res(a); r.close(); }); r.write(suggested); });
+}
 // The one-time code from the Deck's Settings > Nexus CLI (lib/nexus/login-code.js).
-async function nexusLoginCode(code, log) {
+async function nexusLoginCode(code, log, askName) {
   log = log || ((s) => console.log("  " + s));
   const { signInWithCode } = require("./lib/nexus/login-code");
-  const user = await signInWithCode(code, { api: process.env.DARKNODE_API, post: (url, body) => httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body }) });
+  const user = await signInWithCode(code, { api: process.env.DARKNODE_API, host: os.hostname(), askName: askName || (process.stdin.isTTY ? askComputerName : null), post: (url, body) => httpReq({ url, method: "POST", headers: { "Content-Type": "application/json" }, body }) });
   if (!writeGlobal("auth.json", user)) throw new Error("Signed in, but could not save it in " + darknodeHome() + ". Check that folder and try again with a new code.");
   log(green("signed in as ") + (user.name || user.email || "your account"));
   return { ok: true, user };
@@ -1237,6 +1243,7 @@ function loginHelp() {
   console.log("  " + bold("1.") + " Sign in at https://darknode.ai.");
   console.log("  " + bold("2.") + " Open " + bold("Settings → Nexus CLI") + ", create a code and copy it. It works once, for 5 minutes.");
   console.log("  " + bold("3.") + " Here, run " + cyan("darknode login") + gray(" (it will prompt) — or ") + cyan("darknode login <code>") + gray(" — and paste it."));
+  console.log("     " + gray("It asks what to call this computer. You can change the name or leave it blank."));
   console.log("     " + gray("In the Nexus TUI: type ") + cyan("/login <code>") + gray(". Check with ") + cyan("darknode whoami") + gray("."));
   console.log();
 }
@@ -6173,12 +6180,13 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const a0 = (arg || "").trim();
         if (!a0) { const a = nexusAuth(); transcript.push({ role: "system", text: (a ? "signed in as " + (a.name || a.email || "your account") + "\n" : "") + "to sign in, create a code in the Deck (darknode.ai): Settings, Nexus CLI. Then type  /login <code>" }); }
         else {
-          const blk = { role: "system", text: "verifying your code…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render();
+          const blk = { role: "system", text: "signing in to Darknode…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render();
           const log = (s) => { blk.text += "\n" + s; render(); };
-          nexusLoginCode(a0, log).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); });
+          const askName = (suggested) => askUser(require("./lib/nexus/login-code").NAME_QUESTION + " Esc cancels the sign-in.", [], { input: true, text: suggested, placeholder: "no name" }).then((r) => (r.cancelled ? null : String(r.value || ""))); // never put in the transcript
+          nexusLoginCode(a0, log, askName).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); });
         }
       }
-      else if (cmd === "/logout") transcript.push({ role: "system", text: nexusLogout() ? "signed out." : "was not signed in." });
+      else if (cmd === "/logout") transcript.push({ role: "system", text: nexusLogout() ? SIGNED_OUT_HERE : "was not signed in." });
       else if (cmd === "/whoami") { const a = nexusAuth(); transcript.push({ role: "system", text: a ? (a.name || a.email || "signed in") + (a.name && a.email ? "  (" + a.email + ")" : "") : notSignedIn() || "not signed in. Create a code in the Deck (Settings, Nexus CLI), then type /login <code>" }); }
       else if (cmd === "/setup") { const blk = { role: "system", text: "checking setup…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const log = (s) => { blk.text += "\n" + s; render(); }; nexusSetup({ log, auto: true }).then(() => { busy = false; ctl = null; render(); }).catch((e) => { blk.text += "\n" + red(e.message); busy = false; ctl = null; render(); }); }
       else if (cmd === "/model") {

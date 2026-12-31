@@ -1,16 +1,16 @@
 "use strict";
 // login-code: a one-time code from the Deck becomes a Nexus key on this computer.
 const http = require("http"), fs = require("fs"), os = require("os"), path = require("path"), { spawn } = require("child_process");
-const { signInWithCode, cleanCode, readSignIn, signInAgain } = require("../lib/nexus/login-code");
+const { signInWithCode, cleanCode, cleanName, suggestName, readSignIn, signInAgain } = require("../lib/nexus/login-code");
 let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) pass++; else { fail++; console.log("  FAIL " + name); } };
 const CODE = "ABCDEFGHJKMN2345";
 const KEY = "dnx_" + "aB3-_".repeat(9).slice(0, 43);
 const API = { status: 200, json: { key: KEY, email: "test@darknode.ai", name: "Test" } };
-const run = async (input, api = API) => {
+const run = async (input, api = API, more = {}) => {
   const calls = [];
   const post = async (url, body) => { calls.push({ url, body }); if (api instanceof Error) throw api; return api; };
-  try { return { user: await signInWithCode(input, { post, now: 5 }), calls }; } catch (e) { return { error: e.message, calls }; }
+  try { return { user: await signInWithCode(input, { post, now: 5, ...more }), calls }; } catch (e) { return { error: e.message, calls }; }
 };
 const cli = (args, home, env) => new Promise((res) => {
   const p = spawn(process.execPath, [path.join(__dirname, "..", "darknode.js"), ...args], { env: Object.assign({}, process.env, { HOME: home, USERPROFILE: home, NO_COLOR: "1" }, env) });
@@ -28,6 +28,18 @@ const cli = (args, home, env) => new Promise((res) => {
   { const r = await run(CODE, { status: 502, json: null }); ok("a reply without a reason still reads well", /HTTP 502/.test(r.error)); }
   { const r = await run(CODE, new Error("ENOTFOUND")); ok("offline is said plainly", /Could not reach Darknode \(ENOTFOUND\)/.test(r.error)); }
   { const r = await run(CODE, { status: 200, json: { token: "x.y.z", uid: "u1" } }); ok("a reply without a Nexus key is not a sign-in", !r.user && r.error); }
+  // the computer name
+  for (const [v, want] of [["  Work laptop ", "Work laptop"], ["a\u0000b\u001b[31mc", "ab[31mc"], ["a\n\tb", "a b"], ["a\u202eb\u200bc", "abc"], ["x".repeat(60), "x".repeat(40)], [null, ""]]) ok("cleans the name " + JSON.stringify(v), cleanName(v) === want);
+  ok("suggests the computer's own name, without its domain", suggestName("work-pc.example.lan") === "work-pc" && suggestName("localhost") === "" && suggestName("") === "");
+  { let asked = null, sentBefore = null; const calls = [];
+    const post = async (url, body) => { calls.push(body); return API; };
+    const user = await signInWithCode(CODE, { post, now: 5, host: "work-pc.lan", askName: async (s) => { asked = s; sentBefore = calls.length; return " My\u0007 desk "; } });
+    ok("the suggestion is shown first, and nothing is sent before the answer", asked === "work-pc" && sentBefore === 0);
+    ok("the name goes with the code, and is not saved here", JSON.stringify(calls) === JSON.stringify([{ code: CODE, computer: "My desk" }]) && !JSON.stringify(user).includes("desk")); }
+  { const r = await run(CODE, API, { host: "work-pc", askName: async () => "" }); ok("a blank name sends no name, not the suggestion", JSON.stringify(r.calls[0].body) === JSON.stringify({ code: CODE })); }
+  { const r = await run(CODE, API, { host: "work-pc", askName: async () => null }); ok("cancelling sends nothing", r.calls.length === 0 && /Nothing was sent/.test(r.error)); }
+  { const r = await run(CODE, API, { host: "work-pc" }); ok("with nobody to ask, no name is sent", JSON.stringify(r.calls[0].body) === JSON.stringify({ code: CODE })); }
+  { let asked = 0; const r = await run("nope", API, { askName: async () => { asked++; return "x"; } }); ok("a wrong code is refused before asking", asked === 0 && r.error); }
   { let f = { provider: "google.com", idToken: "old-id", refreshToken: "old-refresh", uid: "u1" }; const read = () => f, write = (a) => { f = a; };
     ok("an old Firebase sign-in is wiped when it is found", readSignIn(read, write) === null && JSON.stringify(f) === '{"again":true}' && /Sign in again with a new code/.test(signInAgain(read)));
     f = { key: KEY, email: "e" }; ok("a Nexus key is kept", readSignIn(read, write).key === KEY && signInAgain(read) === "");
