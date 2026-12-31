@@ -1251,7 +1251,6 @@ function loginHelp() {
 // ---- Ollama auto-install + model pull (first-run "download everything" flow) ----
 function ollamaReachable() { return new Promise((res) => { const r = require("http").get({ host: ollamaAddr().host, port: ollamaAddr().port, path: "/api/tags", timeout: 1500 }, () => res(true)); r.on("error", () => res(false)); r.on("timeout", () => { r.destroy(); res(false); }); }); }
 function streamCmd(cmdOrBin, args, log, shell) { return new Promise((resolve) => { const cp = require("child_process"); let p; try { p = shell ? cp.spawn("sh", ["-c", cmdOrBin], { stdio: ["ignore", "pipe", "pipe"] }) : cp.spawn(cmdOrBin, args, { stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { log(red(e.message)); return resolve(1); } const onData = (b) => String(b).split(/\r?\n/).forEach((l) => { if (l.trim()) log(gray(l.slice(0, 200))); }); p.stdout.on("data", onData); p.stderr.on("data", onData); p.on("close", (code) => resolve(code || 0)); p.on("error", (e) => { log(red(e.message)); resolve(1); }); }); }
-async function installOllama(log) { if (process.platform === "win32") { log("Windows: download the installer from " + cyan("https://ollama.com/download") + ", then re-run setup."); return false; } log("installing Ollama (official script)…"); return (await streamCmd("curl -fsSL https://ollama.com/install.sh | sh", null, log, true)) === 0; }
 async function ensureOllamaServer(log) { if (await ollamaReachable()) return true; log("starting the Ollama server…"); let missing = false; try { const ch = require("child_process").spawn("ollama", ["serve"], { stdio: "ignore", detached: true }); ch.on("error", () => { missing = true; }); ch.unref(); } catch (_) { missing = true; } /* ollama not installed: spawn emits 'error' (ENOENT), which crashed Nexus when unhandled */ for (let i = 0; i < 20 && !missing; i++) { await new Promise((r) => setTimeout(r, 500)); if (await ollamaReachable()) return true; } return false; }
 async function ollamaPull(model, log) { log("pulling " + bold(model) + gray(" — several GB, this can take a while…")); return (await streamCmd("ollama", ["pull", model], log, false)) === 0; }
 function firstRunPending() { const st = readGlobal("state.json", null); return !st || !st.setupDone; }
@@ -1269,9 +1268,10 @@ async function nexusSetup(opts) {
     log(green("● Ollama detected")); await ensureOllamaServer(log);
     if (await confirm("Pull the useful local models (" + models.join(", ") + ")? [Y/n]")) await pullUseful();
     else log(gray("skipped model download."));
-  } else if (await confirm("Ollama isn't installed. Install it + the useful local models now? [Y/n]")) {
-    if (await installOllama(log) && await ensureOllamaServer(log)) await pullUseful();
-  } else log(gray("skipped — run ") + cyan("darknode nexus setup") + gray(" anytime to install Ollama + models."));
+  } else { // Ollama's install script downloads the program without checking it, so Nexus never runs it
+    log("Ollama isn't installed. Nexus does not install it for you, because its install script does not check what it downloads.");
+    log("Install it from " + cyan("https://ollama.com/download") + ", then run " + cyan("darknode nexus setup") + " again to get the local models.");
+  }
   const st = readGlobal("state.json", {}) || {}; st.setupDone = true; st.setupTs = Date.now(); writeGlobal("state.json", st);
   log(green("setup complete."));
 }

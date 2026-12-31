@@ -80,7 +80,8 @@ darknode mcp                # MCP server: the Darknode Deck's tools for any AI
 Deck's analysis tools: Infrastructure as Code, Kubernetes, firewall configs,
 cloud audit logs, sign-ins, scanner imports and the rest. The engines are the
 Deck's own, downloaded from darknode.ai and run on your machine, so the files
-an AI hands them stay local. Which tools are listed follows your Darknode plan
+an AI hands them stay local. Each file must match a SHA-256 list that ships with
+the CLI, or it is not run; new engine versions arrive with a CLI update. Which tools are listed follows your Darknode plan
 (sign in with `darknode login` and a code from the Deck: Settings, Nexus CLI. It
 asks for a computer name, which you can leave blank).
 

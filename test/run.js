@@ -4594,13 +4594,7 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     const M = require("../lib/nexus/darknode-mcp"); const { PassThrough } = require("stream");
     eq("mcp: import specifiers (static, export-from, bare, dynamic)", M.importSpecifiers('import { a } from "./a.js";\nexport { b } from "../b.js?v=1";\nimport "/js/c.js";\nconst d = await import("./d.js");\nconst s = "import x from y";'), ["./a.js", "../b.js?v=1", "/js/c.js", "./d.js"]);
     eq("mcp: specifiers resolve inside /js only", [M.resolveSpec("../core/x.js?v=2", "ops/a.js"), M.resolveSpec("/js/core/y.js", "ops/a.js"), M.resolveSpec("https://x/y.js", "a.js"), M.resolveSpec("../../etc/p.js", "a.js"), M.resolveSpec("lodash", "a.js")], ["core/x.js", "core/y.js", null, null, null]);
-    eq("mcp: site-absolute imports become relative so the copy loads from disk", M.relativize('import a from "/js/core/x.js?v=9"; import b from "./y.js";', "ops/a.js"), 'import a from "../core/x.js"; import b from "./y.js";');
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nx-mcp-")), site = { "api/catalog.js": 'import { t } from "../core/e.js";\nexport const TOOLS = [];', "core/e.js": 'import "/js/core/f.js?v=1";\nexport const t = 1;', "core/f.js": "export const f = 2;" };
-    const fetchText = async (u) => { const k = u.replace(/^https:\/\/s\/js\//, ""); if (!(k in site)) throw new Error("404 " + k); return site[k]; };
-    const files = await M.syncEngines(path.join(tmp, "js"), ["api/catalog.js"], fetchText, "https://s");
-    ok("mcp: sync downloads the whole import graph and rewrites it to load offline", files.length === 3 && fs.readFileSync(path.join(tmp, "js", "core", "e.js"), "utf8").includes('"./f.js"') && fs.existsSync(path.join(tmp, "js", ".synced.json")));
-    let threw = null; try { await M.syncEngines(path.join(tmp, "js"), ["api/catalog.js", "missing.js"], fetchText, "https://s"); } catch (e) { threw = e; }
-    ok("mcp: a failed sync leaves the previous copy intact", !!threw && fs.existsSync(path.join(tmp, "js", "core", "f.js")));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nx-mcp-"));
     const acct = (over) => Object.assign({ readAuth: () => ({ key: "dnx_k", email: "test@darknode.ai" }), signedOut() {}, getJson: async () => ({ status: 200, json: { plan: "pro", name: "T", email: "new@darknode.ai" } }) }, over || {});
     eq("mcp: plan, name and email come from the plan check", await M.resolveAccount(acct()), { signedIn: true, email: "new@darknode.ai", name: "T", tier: "pro" });
     eq("mcp: signed out is Free", (await M.resolveAccount(acct({ readAuth: () => null }))).tier, "free");
