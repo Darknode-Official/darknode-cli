@@ -169,6 +169,7 @@ From a shell (Linux and macOS): nexus bg starts a session in the background, nex
 - `/fallback` — auto-switch model on rate-limit
 - `/guard` — preflight destructive commands (enforce|warn|off)
 - `/sandbox` — fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off
+- `/browser` — the AI's browser stays invisible · /browser silent|ask|visible · show · stop · log
 - `/acp` — ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off
 - `/permissions` — allow/deny tool rules — /allow /deny <rule>
 - `/impact` — same as /savings — cost-savings analysis (opens in the side panel)
@@ -267,6 +268,7 @@ From a shell (Linux and macOS): nexus bg starts a session in the background, nex
 - `/commands` — list your custom project commands
 - `/open` — live browser view of everything Nexus does · /open <tab>
 - `/dashboard` — start/stop the localhost web UI
+- `/browser` — keep the AI's browser invisible (/browser silent|ask|visible), see it with /browser show
 - `/settings` — all options, neatly arranged
 - `/theme` — change the color theme
 - `/keys` — the full keyboard-shortcut list

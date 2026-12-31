@@ -6,6 +6,17 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-30
+- Silent browser. An AI no longer opens a window or takes focus while you work.
+  `/browser silent` is the default, with `ask` and `visible` as the other choices.
+  Browser MCP servers run headless with their own temporary profile, for every
+  engine, and your config files are not changed. If the AI needs your real
+  browser, Nexus asks first.
+- Links an AI tries to open are shown in Nexus instead: press `o` to open one.
+- `/browser show`, `/browser stop` and `/browser log`.
+- MCP catalog: `chrome-devtools` added, with its usage statistics off. `playwright`
+  is pinned to a tested version. `puppeteer` is removed because it is archived.
+- Local models can use MCP servers that check their input strictly. Nexus was
+  sending them a field of its own, and they refused the call.
 - `darknode mcp` checks every engine file it downloads against a SHA-256 list that
   ships with the CLI, when it downloads the file and again before it runs. If a
   file does not match, it is not saved and not run. It used to run whatever

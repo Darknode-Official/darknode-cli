@@ -3591,7 +3591,7 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
       ok("ask-mcp answers an MCP ping with an empty result", /"id":7,"result":\{\}/.test(r.stdout || "")); }
     { const src = fs.readFileSync(path.join(__dirname, "..", "darknode.js"), "utf8"), i = src.indexOf("function mcpConnect("), body = src.slice(i, src.indexOf("\n// ---------- Hooks", i));
       ok("the MCP client answers server requests (ping) instead of routing them to its own pending call with the same id", /if \(m && m\.method\) \{ if \(m\.id != null\)/.test(body) && body.indexOf("if (m && m.method)") < body.indexOf("const cb = pending[m.id]"));
-      ok("an MCP tool call gets minutes, not the 20 s handshake limit, and its timer is cleared on reply", /srv\.call\("tools\/call", \{ name: tool, arguments: a \}, 600000\)/.test(src) && /pending\[id\] = \(m\) => \(clearTimeout\(tm\), m\.error\)/.test(body) && /tm = setTimeout\(/.test(body)); }
+      ok("an MCP tool call gets minutes, not the 20 s handshake limit, and its timer is cleared on reply", /srv\.call\("tools\/call", \{ name: tool, arguments: sent \}, 600000\)/.test(src) && /pending\[id\] = \(m\) => \(clearTimeout\(tm\), m\.error\)/.test(body) && /tm = setTimeout\(/.test(body)); }
     const { createAskServer } = require("../lib/nexus/ask-bridge");
     const cp = require("child_process");
 

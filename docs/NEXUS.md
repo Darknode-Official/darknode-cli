@@ -527,6 +527,53 @@ Linux only (needs Landlock and `python3`). A sandboxed engine cannot read
 the project (not in plan mode), the temp folder and its own state. The network stays
 open. Where Landlock is missing, turns run without it.
 
+### /browser — The AI's Browser Stays Out of Your Way
+
+```
+/browser silent      the AI's browser is invisible (default)
+/browser ask         ask before any browser starts
+/browser visible     browsers open as they are configured
+/browser show        the latest picture of the page the AI is on
+/browser stop        close the AI's browsers
+/browser log         the sites it visited, without query strings
+```
+
+The setting is saved. `NEXUS_BROWSER` sets it for one launch.
+
+**Browser MCP servers.** `chrome-devtools-mcp` and `@playwright/mcp` run headless, each
+agent with its own temporary profile. If you set a profile folder, it is kept. Nexus knows
+these servers by their package, not by the name you gave them, and finds them in your Claude,
+Codex, Gemini and opencode settings as well as in Nexus's own. It changes the options for
+that run only and never writes to those files.
+
+**Your real browser.** A server set up with `--autoConnect`, `--browserUrl`, `--wsEndpoint`
+or `--extension` uses your own Chrome. Nexus asks once per session first, then has new pages
+open in the background. With `nexus --print` there is nobody to ask, so it is refused.
+
+**Commands that open a browser.** When an AI runs `xdg-open`, `open`, `sensible-browser`,
+`start` and the like, nothing opens. The address appears in Nexus: press `o` to open it.
+Sign-in commands such as `gh auth login` ask you first. Links you click, `/open`,
+`/dashboard` and commands you type with `!` open as usual.
+
+While a browser is in use the status bar shows `Silent browser: <site>`. Every browser Nexus
+started closes when you stop the turn or leave Nexus. The log of visited sites is
+`~/.nexus/browser-sites.log`. It stays on this computer.
+
+Limits:
+
+- Some sites block invisible browsers or show them a check they can't pass.
+- An invisible browser has none of your logins. The AI is told to ask you instead of retrying.
+- Claude in Chrome always uses your real browser. Nexus asks before it is first used.
+- Some programs can still open a tab directly: one that starts Chrome itself, a script that
+  runs an opener by its full path, or Codex running an opener by its full path (Codex has no
+  way to check a command first without skipping its own approval of hooks).
+- A browser server reached over HTTP, or one set by your organisation, can't be changed.
+  Nexus says so instead of staying silent.
+- Gemini starts no MCP servers in a folder it does not trust.
+- Chrome can't start inside the engine sandbox (`/sandbox`), which is on by default in plan
+  mode and in repos you have not trusted.
+- An engine started on its own with `nexus bg -- claude` runs without these checks.
+
 ### /secrets — Scan for Leaks
 
 ```
@@ -762,7 +809,7 @@ These are on by default. `/cheap` adds lossless savers; `/lean` adds output and 
 | `DARKNODE_NO_DEFAULT_MCP` | Skip the bundled MCP servers |
 | `DARKNODE_NO_AUTOINSTALL` | Never pull a local model automatically |
 | `DARKNODE_OPERATOR` / `DARKNODE_TEAM` | Names recorded in the usage and audit logs |
-| `NEXUS_BUDGET`, `NEXUS_EFFORT`, `NEXUS_AUTOCOMPACT`, `NEXUS_MINIMIZE_CALLS`, `NEXUS_STEP_CAP`, `NEXUS_TRIM_OUTPUT`, `NEXUS_CACHE`, `NEXUS_MAP`, `NEXUS_LEAN`, `NEXUS_SYNTAX_GATE`, `NEXUS_ACP`, `NEXUS_SANDBOX` | Override the matching `/settings` value for one launch |
+| `NEXUS_BUDGET`, `NEXUS_EFFORT`, `NEXUS_AUTOCOMPACT`, `NEXUS_MINIMIZE_CALLS`, `NEXUS_STEP_CAP`, `NEXUS_TRIM_OUTPUT`, `NEXUS_CACHE`, `NEXUS_MAP`, `NEXUS_LEAN`, `NEXUS_SYNTAX_GATE`, `NEXUS_ACP`, `NEXUS_SANDBOX`, `NEXUS_BROWSER` | Override the matching `/settings` value for one launch |
 | `NEXUS_SHARE_USAGE` | `0` turns off the version + OS ping (as does `DO_NOT_TRACK=1`) |
 
 Legacy `SENTINEL_*` variants are checked as fallbacks.
