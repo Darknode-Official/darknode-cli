@@ -6,6 +6,16 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- `nexus --print --sandbox "task"` fences the AI in for one run: it can write only the
+  project, caches and its own folders, can't read your keys and tokens, and can't reach
+  `ssh-agent`, Docker or `systemctl --user`. If the sandbox can't hold the run, nothing
+  starts. Linux only.
+- `nexus --print` never asks before it acts. In a folder you haven't trusted it now says
+  so in one line on stderr.
+- `nexus --print` exits with an error when one of your hooks blocks the prompt, and says
+  why. Before, it exited with 0, as if the work was done.
+- Trust now covers `node_modules` too: inside a trusted plugin or hook folder, and the
+  committed ones next to it. A repo that has them asks for `/trust` once more.
 - A repo you haven't `/trust`ed can no longer run commands through the engine you use.
   Its hooks, plugins, MCP servers, key helpers and commands for Claude Code, Codex,
   opencode and Gemini are left out, on screen, with `--print`, in `/agents`, in resumed

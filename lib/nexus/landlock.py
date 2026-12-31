@@ -9,6 +9,9 @@
 # though an ancestor is granted: a granted directory that contains a denied path is not
 # granted as a whole; its other entries are granted one by one instead (the directory
 # itself gets list-only access). Network access is not restricted.
+# "unix": false also takes away Unix sockets (seccomp). Landlock does not cover connecting
+# to one, and behind them sit programs outside the sandbox that run commands or use keys
+# for whoever asks: systemd --user, D-Bus, Docker, ssh-agent, gpg-agent, tmux, X11.
 # The policy is restricted onto this process, then it execs the command, so the engine
 # and everything it spawns inherit it. Pure stdlib (ctypes); nothing is installed.
 import ctypes, ctypes.util, json, os, struct, sys
@@ -49,6 +52,26 @@ def handled_for(level):
     if level >= 3:
         h |= TRUNCATE
     return h
+
+
+def no_unix_sockets():
+    # machine -> (AUDIT_ARCH, number of socket(2)); io_uring_setup is 425 on both. io_uring could open one unseen.
+    arch, sock = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}.get(os.uname().machine, (0, 0))
+    if not arch:
+        die("cannot close Unix sockets on this processor (%s)" % os.uname().machine)
+    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    ALLOW, EACCES, ENOSYS = 0x7FFF0000, 0x00050000 | 13, 0x00050000 | 38
+    prog = [
+        (LD, 0, 0, 4), (JEQ, 0, 8, arch),  # another architecture's calls (32-bit programs): refused
+        (LD, 0, 0, 0), (JGE, 6, 0, 0x40000000),  # x32 numbers: refused
+        (JEQ, 0, 1, 425), (RET, 0, 0, ENOSYS),
+        (JEQ, 0, 2, sock), (LD, 0, 0, 16), (JEQ, 1, 0, 1),  # socket(AF_UNIX, ...); socketpair() still works
+        (RET, 0, 0, ALLOW), (RET, 0, 0, EACCES),
+    ]
+    code = ctypes.create_string_buffer(b"".join(struct.pack("=HBBI", *i) for i in prog))
+    fprog = ctypes.create_string_buffer(struct.pack("HP", len(prog), ctypes.addressof(code)))
+    if libc.prctl(22, 2, fprog, 0, 0) != 0:  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+        die("could not close Unix sockets (errno %d)" % ctypes.get_errno())
 
 
 def norm(p):
@@ -148,6 +171,8 @@ def main():
     if libc.syscall(SYS_RESTRICT, ctypes.c_int(fd), ctypes.c_uint32(0)) != 0:
         die("landlock_restrict_self failed (errno %d)" % ctypes.get_errno())
     os.close(fd)
+    if pol.get("unix") is False:
+        no_unix_sockets()
     os.environ["NEXUS_SANDBOXED"] = "landlock-%d" % level
     try:
         os.execvp(cmd[0], cmd)
