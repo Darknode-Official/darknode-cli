@@ -19,13 +19,14 @@ const chromes = () => mine().filter((p) => { try { const a = fs.readFileSync("/p
 
 function client(spec, env) {
   const p = cp.spawn(spec.command, spec.args, { cwd: T, env: Object.assign({}, env, spec.env), stdio: ["pipe", "pipe", "ignore"] }), w = new Map(); let b = "", id = 0;
-  p.stdin.on("error", () => {});
+  p.stdin.on("error", () => {}); p.on("exit", (c) => { for (const f of w.values()) f({ isError: true, content: [{ text: "the server exited, code " + c }] }); });
   p.stdout.on("data", (d) => { b += d; let n; while ((n = b.indexOf("\n")) >= 0) { let m; try { m = JSON.parse(b.slice(0, n)); } catch (_) {} b = b.slice(n + 1); const f = m && w.get(m.id); if (f) f(m.result || { isError: true, content: [{ text: JSON.stringify(m.error) }] }); } });
   const call = (method, params) => new Promise((r) => { const i = ++id; w.set(i, r); setTimeout(() => r({ isError: true, content: [{ text: "no answer to " + method }] }), 60000).unref(); p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: i, method, params }) + "\n"); });
   return { p, open: async () => { const r = await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } }); p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); await call("tools/list", {}); return r; }, tool: (name, a) => call("tools/call", { name, arguments: a }) };
 }
 
 (async () => {
+  for (const p of Object.values(S.PINNED)) { const r = cp.spawnSync("npx", ["-y", p, "--version"], { encoding: "utf8", timeout: 120000 }); console.log(p + (r.status === 0 ? "" : " did not install: " + r.stderr)); } // first: two npx downloads of one package at the same moment break each other
   const x = cp.spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1280x800x24"], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   const display = ":" + String(await new Promise((r) => x.stdio[3].once("data", r))).trim();
   const env = Object.assign({}, process.env, { DISPLAY: display, WAYLAND_DISPLAY: "", [TAG.split("=")[0]]: path.basename(T) });
