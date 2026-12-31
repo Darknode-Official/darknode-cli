@@ -6,6 +6,15 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-30
+- `darknode mcp` checks every engine file it downloads against a SHA-256 list that
+  ships with the CLI, when it downloads the file and again before it runs. If a
+  file does not match, it is not saved and not run. It used to run whatever
+  darknode.ai sent.
+- New engine versions now arrive with a CLI update, not every 12 hours. If the
+  site has moved on, the listed version is fetched from GitHub.
+- `darknode nexus setup` no longer runs Ollama's install script, which does not
+  check what it downloads. It shows where to get Ollama, then downloads the local
+  models once Ollama is installed.
 - `/login` works again. It takes a one-time code from the Deck (Settings, Nexus
   CLI). The service that used to accept codes was never running, and the hints
   pointed at Google and GitHub sign-in, which need your own keys.
