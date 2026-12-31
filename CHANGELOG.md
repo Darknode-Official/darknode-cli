@@ -20,6 +20,13 @@ All notable changes to Darknode / Nexus. Format loosely follows
 - Local and API models no longer send a failed edit twice. Nexus keeps the edit
   that failed, and the model sends only the part that was wrong (`retry: true`).
   In a `multi_edit`, one bad edit no longer means sending all of them again.
+- A corrected find that covers different lines from the failed one is refused, so
+  the kept replacement cannot delete or double a line. Extra lines added around
+  the same find are kept.
+- Tested with a local model (qwen2.5-coder 7B): one failed `edit_file` and one
+  failed `multi_edit`, each corrected with `retry`, and the file ended up right.
+  The prompt told it which correction to send. Without that, small local models
+  mostly sent the whole edit again, so expect a smaller saving from them.
 - An edit with no replacement text is refused. It used to delete the matched text.
 - The loop guard also catches failures that differ by a few words: it warns on the
   third and stops the turn on the sixth.
