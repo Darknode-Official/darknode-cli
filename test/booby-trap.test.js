@@ -215,7 +215,9 @@ const screen = (t, engine, steps) => new Promise((res) => {
       ok(e + " screen: a file added after /trust holds it all again and says so", changed === OWN[e], x);
     });
     else console.log("booby-trap: no script(1) here, the full screen and nexus bg are skipped");
-    if (!REAL && hasScript) jobs.push(async () => { const t = trap("agents"); let ran = ""; const s = await screen(t, "codex", [[/Held back from.*shift\+tab/, "/agents do one ;; do two"], [/2 agents/, () => { ran = t.ran(); }]]);
+    if (!REAL && hasScript) jobs.push(async () => { const t = trap("agents"); let ran = "", at = 0;
+      const both = () => { try { return fs.readFileSync(path.join(t.W, "args.log"), "utf8").split("\n").filter((x) => /^codex /.test(x)).length >= 2; } catch (_) { return false; } };
+      const s = await screen(t, "codex", [[/Held back from.*shift\+tab/, "/agents do one ;; do two"], [() => both() && Date.now() - (at = at || Date.now()) > 2000, () => { ran = t.ran(); }]]);
       ok("/agents: the copies are held too, without saying it again", ran === OWN.codex && !/held back/.test(s.text), [ran, s.step, s.text.slice(-1500)]); });
     const work = async () => { while (jobs.length) await jobs.shift()(); }; await Promise.all(Array.from({ length: REAL ? 5 : 8 }, work)); pretend.close();
   }
