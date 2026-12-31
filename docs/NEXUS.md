@@ -603,6 +603,17 @@ Trust is tied to the contents of `.nexus/mcp.json`, `.mcp.json`, `hooks.json`,
 pull, or an agent adding an MCP server), the repo is untrusted again until you
 review the change and run `/trust` once more.
 
+Claude Code starts the servers in a repo's `.mcp.json`, and in the `.mcp.json` of
+every folder above it, without asking when another program runs it. Nexus holds
+those back until you `/trust` the repo, on screen and with `--print`, and tells you
+which ones. Servers you added to Claude Code yourself keep working. In a script,
+`DARKNODE_TRUST_REPO=1` trusts the repo for that run.
+
+This covers `.mcp.json` only. In a repo you have not trusted, Claude Code still runs
+the hooks in its `.claude/settings.json`, and Codex and opencode still start the MCP
+servers in its `.codex/config.toml` and `opencode.json`. Gemini starts none until you
+trust the folder in Gemini itself.
+
 ### /audit — Tool Call Log
 
 ```

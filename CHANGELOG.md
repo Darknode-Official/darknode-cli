@@ -5,6 +5,15 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ## [Unreleased] — since 2.46.3
 
+### 2026-12-31
+- Claude Code no longer starts the MCP servers in a repo's `.mcp.json` until you
+  `/trust` that repo, on screen and with `--print`. Before, a cloned repo could run
+  any command that way. Nexus names the servers it held back. Servers you added to
+  Claude Code yourself keep working, even if the repo uses the same name.
+- Trust now also covers `.mcp.json` files in the folders above, because Claude Code
+  reads those too. If there is one, Nexus asks you to `/trust` again once.
+- An MCP server that quits right after it starts no longer closes Nexus.
+
 ### 2026-12-30
 - Silent browser. An AI no longer opens a window or takes focus while you work.
   `/browser silent` is the default, with `ask` and `visible` as the other choices.
