@@ -35,6 +35,8 @@ const errOf = (content, edits) => applyEditsFlexible(content, edits).error;
   {
     const er = makeEditRetry();
     ok("a missing replace is refused, not treated as a deletion", /replace:""/.test(er.fill({ name: "edit_file", a: { path: "x.js", find: "keep me" } }, tmp).a.__retryErr || ""));
+    const listed = er.fill({ name: "edit_file", a: { path: "x.js", edits: [{ find: "a", replace: "b" }, "{"] } }, tmp).a.__retryErr || "";
+    ok("a list sent to edit_file is pointed to multi_edit, not asked for a replace", /call multi_edit\{"path":"x\.js"/.test(listed) && !/no replace text/.test(listed));
     const del = { name: "edit_file", a: { path: "x.js", find: "drop me", replace: "" } };
     ok("an explicit empty replace still deletes", er.fill(del, tmp) === del);
     const full = { name: "edit_file", a: { path: "x.js", find: "a", replace: "b" } }, other = { name: "read_file", a: { path: "x.js", retry: true } };
