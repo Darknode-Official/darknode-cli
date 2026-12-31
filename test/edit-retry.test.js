@@ -32,11 +32,25 @@ const errOf = (content, edits) => applyEditsFlexible(content, edits).error;
     er.done({ path: "x.js" }, tmp);
     ok("once an edit lands nothing is kept", /nothing is kept/.test(er.fill({ name: "edit_file", a: { path: "x.js", find: "q", retry: true } }, tmp).a.__retryErr || ""));
   }
+  { // the kept replacement was written for the failed find: a find that covers other text must not misplace it
+    const two = "function a() {\n  return rows;\n}\nfunction b() {\n  return rows;\n}\n", six = "function b(x) {\n  one();\n  two();\n  return rows;\n}\n";
+    const go = (src, find, corrected, more) => { const er = makeEditRetry(), a = { path: "x.js", find, replace: BIG }; er.failed("edit_file", a, tmp, errOf(src, [a])); const r = er.fill({ name: "edit_file", a: Object.assign({ path: "x.js", find: corrected, retry: true }, more) }, tmp).a; return r.__retryErr ? { err: r.__retryErr } : { out: applyEditsFlexible(src, [r]).content }; };
+    ok("lines added to make a find unique stay in the file", go(two, "  return rows;", "function b() {\n  return rows;\n}").out === "function a() {\n  return rows;\n}\nfunction b() {\n" + BIG + "\n}\n");
+    ok("a shorter find is refused: it would leave the old lines behind", /covers 1 line\(s\) and the failed one 4/.test(go(six, "function b() {\n  one();\n  two();\n  return rows;", "function b(x) {").err || ""));
+    ok("a longer find is refused: it would delete more than was meant", /may not fit and nothing was changed/.test(go(six, "  onee();", "  one();\n  two();").err || ""));
+    ok("a find holding the failed text twice is refused", !!go(two, "  return rows;", "  return rows;\n}\nfunction b() {\n  return rows;").err);
+    ok("the same lines, corrected, are filled in", go(six, "function b() {\n  one();", "function b(x) {\n  one();").out === BIG + "\n  two();\n  return rows;\n}\n");
+    ok("find and replace sent together are used as sent", go(six, "  onee();", "  one();\n  two();", { replace: "  three();" }).out === "function b(x) {\n  three();\n  return rows;\n}\n");
+    const er = makeEditRetry(), list = [{ find: "function a() {", replace: "function a2() {" }, { find: "  return rows;", replace: BIG }];
+    er.failed("multi_edit", { path: "x.js", edits: list }, tmp, errOf(two, list));
+    const m = er.fill({ name: "multi_edit", a: { path: "x.js", retry: true, edits: [{ n: 2, find: "function b() {\n  return rows;" }] } }, tmp).a;
+    ok("the same holds inside a multi_edit", applyEditsFlexible(two, m.edits).content === "function a2() {\n  return rows;\n}\nfunction b() {\n" + BIG + "\n}\n");
+  }
   {
     const er = makeEditRetry();
     ok("a missing replace is refused, not treated as a deletion", /replace:""/.test(er.fill({ name: "edit_file", a: { path: "x.js", find: "keep me" } }, tmp).a.__retryErr || ""));
     const listed = er.fill({ name: "edit_file", a: { path: "x.js", edits: [{ find: "a", replace: "b" }, "{"] } }, tmp).a.__retryErr || "";
-    ok("a list sent to edit_file is pointed to multi_edit, not asked for a replace", /call multi_edit\{"path":"x\.js"/.test(listed) && !/no replace text/.test(listed));
+    ok("a list sent to edit_file is told to send them one by one, not asked for a replace", /one edit_file for each edit/.test(listed) && !/no replace text/.test(listed));
     const del = { name: "edit_file", a: { path: "x.js", find: "drop me", replace: "" } };
     ok("an explicit empty replace still deletes", er.fill(del, tmp) === del);
     const full = { name: "edit_file", a: { path: "x.js", find: "a", replace: "b" } }, other = { name: "read_file", a: { path: "x.js", retry: true } };
