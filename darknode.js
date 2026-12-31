@@ -1353,7 +1353,7 @@ const NEXUS_DOCS = { __proto__: null,
   overview: { title: "Overview", body:
     "Nexus is a terminal AI coding agent built into the Darknode CLI. It drives one of six\nengines from a single dependency-free binary:\n  claude    — the Claude Code CLI (needs `claude` installed + logged in)\n  gemini · codex · opencode · aider — those vendors' CLIs, same interface\n  ollama    — a free, private, local model on your machine (needs Ollama)\n\nIt reads & writes files, runs commands, checkpoints every change, shows real token cost\nlive, saves tokens by delegating cheap work to a weaker/local model, and keeps secrets off\nthe cloud. Launch it with `darknode nexus --tui`. Type / inside for the command menu." },
   quickstart: { title: "Quick start", body:
-    "  darknode init                 scaffold .nexus/ (project context Nexus reads each session)\n  darknode nexus --tui          full-screen agent (Claude if installed, else local)\n  darknode nexus --tui -e ollama  drive a 100% local, private, free agent\n  darknode nexus \"add tests to server.js and run them\"   one-shot task\n\nFree local setup:\n  curl -fsSL https://ollama.com/install.sh | sh\n  ollama pull qwen2.5-coder      # fast local agent (~5GB); pull gpt-oss:120b for max power (~63GB)" },
+    "  darknode init                 scaffold .nexus/ (project context Nexus reads each session)\n  darknode nexus --tui          full-screen agent (Claude if installed, else local)\n  darknode nexus --tui -e ollama  drive a 100% local, private, free agent\n  darknode nexus \"add tests to server.js and run them\"   one-shot task\n\nFree local setup:\n  install Ollama from https://ollama.com/download\n  ollama pull qwen2.5-coder      # fast local agent (~5GB); pull gpt-oss:120b for max power (~63GB)" },
   engines: { title: "Engines & models", body:
     "  /engine <name>                   switch AI: claude · gemini · codex · opencode · aider · ollama\n  /model [name]                    show/set the model\n  /models                          list cloud tiers + installed local models\n  /fallback <model>                auto-retry on a cheaper model when rate-limited\n  /cowork <strong> <weak>          strong model codes; weak (cheaper Claude tier OR\n                                   a free local model via ollama:<name>) does cheap work\n  Aliases: opus · sonnet · haiku · fable (or full ids like claude-opus-5-6)" },
   cost: { title: "Saving cost", body:
@@ -7148,7 +7148,8 @@ function usage() {
     ${cyan("darknode")}                          ${gray("browse every tool from an interactive menu")}
     ${cyan("darknode docs quickstart")}          ${gray("the full getting-started guide")}
 ${gray("    No AI engine yet? Free & private, runs on your machine:")}
-    ${gray("$")} curl -fsSL https://ollama.com/install.sh | sh  ${gray("&&")}  ollama pull qwen2.5-coder
+    install Ollama from ${cyan("https://ollama.com/download")}
+    ${gray("$")} ollama pull qwen2.5-coder
 
   ${bold("COMMANDS")}
 ${renderCommands(COMMAND_GROUPS, { color: cyan, cheats: Object.keys(CHEATS).join(", ") })}

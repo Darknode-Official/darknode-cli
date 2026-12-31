@@ -346,7 +346,7 @@ the cloud. Launch it with `darknode nexus --tui`. Type / inside for the command 
   darknode nexus "add tests to server.js and run them"   one-shot task
 
 Free local setup:
-  curl -fsSL https://ollama.com/install.sh | sh
+  install Ollama from https://ollama.com/download
   ollama pull qwen2.5-coder      # fast local agent (~5GB); pull gpt-oss:120b for max power (~63GB)
 ```
 
