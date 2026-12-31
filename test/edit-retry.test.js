@@ -41,6 +41,8 @@ const errOf = (content, edits) => applyEditsFlexible(content, edits).error;
     ok("a find holding the failed text twice is refused", !!go(two, "  return rows;", "  return rows;\n}\nfunction b() {\n  return rows;").err);
     ok("the same lines, corrected, are filled in", go(six, "function b() {\n  one();", "function b(x) {\n  one();").out === BIG + "\n  two();\n  return rows;\n}\n");
     ok("find and replace sent together are used as sent", go(six, "  onee();", "  one();\n  two();", { replace: "  three();" }).out === "function b(x) {\n  three();\n  return rows;\n}\n");
+    const hint = (find) => makeEditRetry().failed("edit_file", { path: "x.js", find, replace: BIG }, tmp, errOf(two, [{ find, replace: BIG }]));
+    ok("a find that matches twice is told to add a line, a missed one to correct it", /plus the line above or below/.test(hint("  return rows;")) && /<corrected>/.test(hint("  nope();")));
     const er = makeEditRetry(), list = [{ find: "function a() {", replace: "function a2() {" }, { find: "  return rows;", replace: BIG }];
     er.failed("multi_edit", { path: "x.js", edits: list }, tmp, errOf(two, list));
     const m = er.fill({ name: "multi_edit", a: { path: "x.js", retry: true, edits: [{ n: 2, find: "function b() {\n  return rows;" }] } }, tmp).a;
