@@ -11,6 +11,11 @@ All notable changes to Darknode / Nexus. Format loosely follows
   pointed at Google and GitHub sign-in, which need your own keys.
 - The sign-in is now a Nexus key that can only check your plan and send the
   usage ping. An older saved sign-in is removed, and Nexus asks for a new code.
+- `/login` asks what to call this computer, so you can tell it apart in the Deck
+  when you sign one out. It suggests the computer's name. Change it, or leave it
+  blank. Nothing is sent before you press Enter, and the name is not saved here,
+  shown to a model or logged.
+- `/logout` says how to remove the computer from your account too.
 - Removed: `/login google`, `/login github` and `darknode login config`.
 - Ctrl+X and Ctrl+S stop the running prompt every time. When that prompt came
   from the queue, further presses were refused until it finished.
