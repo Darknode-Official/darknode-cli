@@ -204,6 +204,7 @@ group("engines (registry + NO cross-engine flag leakage)");
   ok("engineCap gemini.effort false", engineCap("gemini", "effort") === false);
   ok("6 engines registered", ENGINE_ORDER.length === 6);
   ok("every engine has an install command", ENGINE_ORDER.every((e) => typeof ENGINES[e].install === "string" && ENGINES[e].install.length > 5));
+  ok("no engine hint, help text or doc tells people to pipe a downloaded script into a shell", [JSON.stringify(ENGINES), ...["darknode.js", "docs/NEXUS-COMMANDS.md", "README.md"].map((f) => require("fs").readFileSync(require("path").join(__dirname, "..", f), "utf8"))].every((t) => !/curl[^\n|]*ollama[^\n|]*\|\s*(?:ba)?sh/.test(t)));
 }
 
 group("policy (guardrails)");
