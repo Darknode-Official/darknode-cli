@@ -69,6 +69,11 @@ const rejects = async (p) => { try { await p; return ""; } catch (e) { return e.
   const cli = fs.readFileSync(path.join(__dirname, "..", "darknode.js"), "utf8");
   ok("no code path runs a downloaded shell script", !/(?:streamCmd|spawn|spawnSync|exec|execSync)\([^\n]{0,80}curl[^\n]{0,80}\|\s*(?:sh|bash)/.test(cli));
 
+  // install hints for other tools point to a page or a package manager, never to a script to run
+  const kit = path.join(__dirname, "..", "lib", "toolkit"), hints = fs.readdirSync(kit).filter((f) => f.endsWith(".js")).flatMap((f) => fs.readFileSync(path.join(kit, f), "utf8").split("\n").filter((l) => /^\s*install:/.test(l)).map((l) => f + ": " + l.trim()));
+  const piped = hints.filter((l) => /(?:curl|wget)[^\n]*(?:\|\s*(?:sudo\s+)?(?:ba|z)?sh\b)|\b(?:ba|z)?sh\s+(?:-c|<)[^\n]*(?:curl|wget)/.test(l));
+  ok("no install hint pipes a downloaded script into a shell" + (piped.length ? ": " + piped.join("; ") : ""), hints.length > 15 && !piped.length);
+
   console.log("\nengine-check: " + pass + " passed, " + fail + " failed");
   process.exit(fail ? 1 : 0);
 })();
