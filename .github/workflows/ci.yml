@@ -32,3 +32,30 @@ jobs:
           node darknode.js --version
           node darknode.js uuid
           node darknode.js hash test
+
+  browser:
+    name: silent browser (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node test/silent-browser.test.js
+
+  real-browser:
+    name: silent browser (real Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: sudo apt-get install -y --no-install-recommends xvfb x11-utils
+      - run: npm run test:browser

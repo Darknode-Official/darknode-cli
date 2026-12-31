@@ -127,6 +127,7 @@ npm test
 - **Multi-engine**: `/race`, `/ensemble`, `/bench`
 - **Code tools**: `/agents`, `/plan`, `/review`, `/commit`, `/undo`
 - **Background sessions**: `nexus bg`, `nexus ls`, `nexus attach` keep agents running after the terminal closes (Linux and macOS)
+- **Silent browser**: the AI's browser is invisible, and `/browser` controls it
 - **Live browser view**: `/open` shows the session read-only on this machine
 - **Security**: `/guard`, `/sandbox` (Linux), `/redact`, `/secrets`, `/policy`, `/audit`
 - **Customizable**: `.nexus/NEXUS.md`, custom commands, styles, hooks, MCP servers

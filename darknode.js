@@ -83,6 +83,8 @@ const { buildEngineMcpServers, writeMcpConfigFile, toOpencodeConfig, toGeminiSer
 const ASK_MCP_PATH = require("path").join(__dirname, "lib", "nexus", "ask-mcp.js"); // stdio MCP shim spawned by the engine
 const Term = require("./lib/cli/term"); // terminal-mode registry: always restore modes, even on a hard crash (lib/cli/term.js)
 const Acp = require("./lib/nexus/acp-client"); // Agent Client Protocol transport for engines that speak it (lib/nexus/acp-client.js)
+const { prepareServer, inspect: isBrowserServer } = require("./lib/nexus/silent-browser"), Web = require("./lib/nexus/browser-host"), WebOverrides = require("./lib/nexus/browser-overrides"); // silent browser (/browser)
+Web.cleanEnv(process.env); // started by an AI inside another Nexus: our own /open and link clicks must still work
 const Sandbox = require("./lib/nexus/sandbox"); // Landlock engine sandbox (lib/nexus/sandbox.js + landlock.py)
 const Jail = require("./lib/nexus/jail"); // canonical path jail shared by every file tool (symlink/dot-dot safe) (lib/nexus/jail.js)
 const Redact = require("./lib/nexus/redact"); // central sink redaction + keyed placeholders (lib/nexus/redact.js)
@@ -1788,8 +1790,24 @@ function killGroup(child, sig) {
   try { process.kill(-child.pid, sig); } catch (_) { try { child.kill(sig); } catch (_) {} }
 }
 
+// What an engine's launch needs so its browser stays out of the user's way (/browser): the browser
+// servers set up in the engine itself, replaced for this run, and stand-ins for xdg-open & co.
+// `skip`: servers Nexus already passes. Every engine launch goes through here.
+async function browserLaunch(engine, cwd, skip) {
+  const web = Web.host(), ov = await WebOverrides.forEngine(engine, { cwd, ctx: web.context(cwd), skip: skip || {} }).catch(() => null);
+  if (ov) for (const p of ov.problems) web.note(p, p);
+  return {
+    ov,
+    args: (a) => (!ov ? a : engine === "claude" ? a.concat(claudeBrowserFlags(web, ov), ["--settings", JSON.stringify(browserHook(web))]) : engine === "codex" ? a.slice(0, 1).concat(ov.args, a.slice(1)) : engine === "gemini" ? (ov.leftNote && web.note(ov.leftNote, "gemini-left"), ov.args.concat(a)) : a),
+    env: (e) => web.env(ov && ov.content ? Object.assign({}, e, { OPENCODE_CONFIG_CONTENT: WebOverrides.opencodeContent(e.OPENCODE_CONFIG_CONTENT, ov.content) }) : e),
+  };
+}
+const claudeBrowserFlags = (web, ov) => { const names = Object.keys(ov.servers).sort(); if (!names.length) return []; const text = JSON.stringify({ mcpServers: ov.servers }), f = web.file("claude-" + require("crypto").createHash("sha1").update(text).digest("hex").slice(0, 12) + ".json", text); return f ? ["--mcp-config", f] : []; }; // a server here replaces the user's own of the same name, for this run
+const browserHook = (web) => ({ hooks: { PreToolUse: [{ matcher: "Bash|Monitor|PowerShell|mcp__claude-in-chrome__.*", hooks: [{ type: "command", command: web.hook(), timeout: 600 }] }] } }); // openers called by full path never reach the PATH stand-ins
 // Delegate a whole task to an external agent binary (claude / opencode). Streams output; returns {ok, output}.
-function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl, model, effort, extra) {
+async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl, model, effort, extra) {
+  const web = await browserLaunch(engine, cwd, extra && extra.mcpServers);
+  if (ctl && ctl.stopped) return { ok: false, interrupted: true, output: "" };
   return new Promise((resolve) => {
     const m = ENGINES[engine];
     // Only this engine's own args() builds its flags — nothing crosses engines.
@@ -1798,8 +1816,9 @@ function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl, mode
     // A prompt starting with "-" would be parsed as an option by every engine's CLI
     // (claude: "unknown option"); a leading space keeps it a value for all of them.
     let cmd = m.bin, args = m.args(/^-/.test(prompt) ? " " + prompt : prompt, { cont, autonomous, model, effort, mcpServers: extra && extra.mcpServers, readonly: !!(extra && extra.readonly) });
+    args = web.args(args);
     let out = "";
-    let spawnEnv = (extra && extra.env) ? Object.assign({}, process.env, extra.env) : process.env; // e.g. $OPENCODE_CONFIG pointing at the Nexus ask bridge
+    let spawnEnv = web.env((extra && extra.env) ? Object.assign({}, process.env, extra.env) : process.env); // e.g. $OPENCODE_CONFIG pointing at the Nexus ask bridge
     if (extra && extra.sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, extra.sandbox)); cmd = w.cmd; args = w.args; spawnEnv = w.env; if (extra.onSandbox) extra.onSandbox(w); } // Landlock: no secrets, writes only where allowed
     const p = _cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" }); // own process group so an interrupt kills the whole tree
     const to = idleWatchdog(() => killGroup(p, "SIGKILL"));
@@ -1837,10 +1856,15 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
     if (opts.maxTurns) args.push("--max-turns", String(opts.maxTurns));
     if (opts.disallow && opts.disallow.length) args.push("--disallowed-tools", ...opts.disallow);
     if (opts.readonly && opts.mcpConfigPath) args.push("--allowed-tools", "mcp__nexus__ask_user"); // plan mode still lets the model ask the user
-    args.push(...Cheap.launchFlags(opts.cheap, opts.skillOverrides, opts.keepWarm));
+    const web = Web.host(), webCtx = web.context(cwd), ours = (() => { try { return JSON.parse(require("fs").readFileSync(opts.mcpConfigPath, "utf8")).mcpServers || {}; } catch (_) { return {}; } })();
+    const webOv = webCtx.mode === "visible" ? null : WebOverrides.claude({ cwd, ctx: webCtx, skip: ours, home: os.homedir(), env: process.env });
+    if (webOv && !opts.keepWarm) for (const p of webOv.problems) web.note(p, p);
+    args.push(...Cheap.launchFlags(opts.cheap, opts.skillOverrides, opts.keepWarm, webOv && !opts.keepWarm ? browserHook(web) : null));
     if (opts.keepWarm) args.push(...Cheap.keepWarmFlags()); // one turn on an unsaved fork: reads the cache, leaves the conversation as it was
     if (opts.mcpConfigPath) args.push("--mcp-config", opts.mcpConfigPath); // give claude the Nexus ask bridge (+ any .nexus/mcp.json servers); no --strict so claude keeps its own servers too
+    if (webOv) args.push(...claudeBrowserFlags(web, webOv));
     let env = opts.small ? Object.assign({}, process.env, { ANTHROPIC_SMALL_FAST_MODEL: opts.small, CLAUDE_CODE_BG_CLASSIFIER_MODEL: opts.small }) : process.env;
+    env = web.env(env);
     let bin = "claude";
     if (opts.sandbox) { const w = Sandbox.prepare(bin, args, env, Object.assign({ cwd }, opts.sandbox)); bin = w.cmd; args.splice(0, args.length, ...w.args); env = w.env; if (h.onSandbox) h.onSandbox(w); } // Landlock: no secrets, writes only where allowed
     const cp = _cp.spawn(bin, args, { cwd, env, detached: process.platform !== "win32" }); // own process group so an interrupt kills claude and its tool subprocesses
@@ -1859,7 +1883,7 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
         if (!line.trim()) continue;
         let ev; try { ev = JSON.parse(line); } catch (_) { continue; }
         bgT.event(ev);
-        if (ev.type === "system" && ev.subtype === "init") { h.onInit && h.onInit(ev); if (opts.cheap) Cheap.rememberListed(os.homedir(), ev.skills); }
+        if (ev.type === "system" && ev.subtype === "init") { if (webOv && !opts.keepWarm) for (const n of WebOverrides.uncovered(ev.tools, Object.assign({}, ours, webOv.servers))) web.note(n, n); h.onInit && h.onInit(ev); if (opts.cheap) Cheap.rememberListed(os.homedir(), ev.skills); }
         else if (ev.type === "rate_limit_event") { h.onRateLimit && h.onRateLimit(ev.rate_limit_info || {}); }
         else if (ev.type === "assistant" && ev.message) {
           const pid = ev.parent_tool_use_id || null; // set on a sub-agent's (Task) own messages
@@ -1999,9 +2023,10 @@ function loadMcpConfig(cwd) {
   }
   return null;
 }
-function mcpConnect(name, spec, cwd) {
+function mcpConnect(name, own, cwd) {
+  const spec = prepareServer(name, own, Web.host().context(cwd)); // a browser server: invisible, or asks first (/browser)
   return new Promise((resolve) => {
-    let cp; try { cp = _cp.spawn(spec.command, spec.args || [], { cwd, env: Object.assign({}, process.env, spec.env || {}), stdio: ["pipe", "pipe", "ignore"] }); } catch (e) { return resolve({ name, error: e.message }); }
+    let cp; try { cp = _cp.spawn(spec.command, spec.args || [], { cwd, env: Object.assign({}, Web.host().env(), spec.env || {}), stdio: ["pipe", "pipe", "ignore"] }); } catch (e) { return resolve({ name, error: e.message }); }
     let buf = "", idc = 0; const pending = Object.create(null); // null-proto: a server reply with id "__proto__"/"toString" can't resolve an inherited member (crash / silent mis-route)
     cp.stdout.setEncoding("utf8"); cp.stdout.on("data", (d) => { buf += d; let nl; while ((nl = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, nl); buf = buf.slice(nl + 1); if (!line.trim()) continue; let m; try { m = JSON.parse(line); } catch (_) { continue; } if (m && m.method) { if (m.id != null) { try { cp.stdin.write(JSON.stringify(m.method === "ping" ? { jsonrpc: "2.0", id: m.id, result: {} } : { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "method not found: " + m.method } }) + "\n"); } catch (_) {} } continue; } /* a request FROM the server (ping, roots/list) shares the id space: never route it to our pending call */ if (m.id != null) { const cb = pending[m.id]; if (typeof cb === "function") { delete pending[m.id]; cb(m); } } } });
     cp.on("error", () => {});
@@ -2012,13 +2037,13 @@ function mcpConnect(name, spec, cwd) {
     (async () => {
       try {
         // uvx/npx/bunx download the server on its first run, which can take far longer than a normal start
-        const initMs = /^(uvx|npx|pnpx|bunx|pipx)(\.cmd|\.exe)?$/i.test(require("path").basename(String(spec.command || ""))) ? 60000 : 20000;
+        const initMs = /^(uvx|npx|pnpx|bunx|pipx)(\.cmd|\.exe)?$/i.test(require("path").basename(String(own.command || ""))) ? 60000 : 20000;
         await call("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "nexus", version: "1.0" } }, initMs).catch((e) => { throw new Error(/did not answer/.test(e.message) ? "did not start within " + initMs / 1000 + "s" : e.message); });
         notify("notifications/initialized", {});
         // tools/list is paginated: follow nextCursor (a server with many tools sent only page one)
         const tools = []; let cursor;
         for (let pg = 0; pg < 50; pg++) { const tl = await call("tools/list", cursor ? { cursor } : {}); tools.push(...((tl && tl.tools) || [])); cursor = tl && tl.nextCursor; if (!cursor) break; }
-        resolve({ name, cp, call, tools });
+        resolve({ name, cp, call, tools, own, web: !!isBrowserServer(own) });
       } catch (e) { try { cp.kill(); } catch (_) {} resolve({ name, error: e.message }); }
     })();
   });
@@ -2315,6 +2340,7 @@ async function deviceTool(name, a, cwd) {
   // Agentic browser: attach to the user's already-open (debuggable) browser and see/act on their
   // real tabs, instead of launching a fresh one. Talks CDP over a zero-dep WebSocket (lib/nexus/browser.js).
   if (name === "browser_screenshot" || name === "browser_shot") { try { for (const k of ["path", "file"]) if (a[k] != null && a[k] !== "") a[k] = rp(a[k]); } catch (e) { return { error: e.message }; } } // the PNG is written to this path
+  if (/^browser_(?!status$)/.test(name) && Web.host().mode !== "visible" && !(await Web.host().consent("tabs"))) return { error: "The user did not agree to the AI using their own browser. Don't try again; ask them if you need a page they have open." };
   if (String(name).startsWith("browser_")) { const r = await require("./lib/nexus/browser").browserTool(name, a, cwd); if (r !== null) return r; }
   // view_image: base64-encode a local image into a provider vision block so a multimodal model
   // can SEE it (screenshots/diagrams/mockups). rp() is handed in as the path-escape guard — the
@@ -2781,6 +2807,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const saveSetting = (k, v) => { try { settingsStore.set(k, v); } catch (_) {} };
     // ACP transport (/acp) and the Landlock engine sandbox (/sandbox): both persisted like every other toggle.
     let acpMode = S.acp === "off" ? "off" : "auto", sandboxMode = Sandbox.normMode(S.sandbox) || "auto";
+    const web = Web.host(); web.setMode(S.browser); // /browser: silent | ask | visible
+    let pendingLink = null; // an address an AI's command wanted to open; the user opens it with "o"
     const acpBroken = {}; // engine -> why: its ACP handshake failed this session, so it stays on the classic path
     const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME });
     const sbxNoted = new Set();
@@ -2865,7 +2893,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     let bangLog = [];
     // a scanner typed after ! needs proof of ownership like any other run
     const runBang = (c) => { ScanGuard.checkCommand(c, { entry: "!" }).then((sg) => { if (sg.allow) return runBangNow(c); transcript.push({ role: "system", text: "$ " + c + "\n" + ScanGuard.describe(sg) }); scroll = 0; render(); }, () => { transcript.push({ role: "system", text: "$ " + c + "\nrefused: the scanner check failed" }); render(); }); };
-    const runBangNow = (c) => { const dg = classifyDanger(c); if (dg.level !== "ok" && guard !== "off") transcript.push({ role: "system", text: "Darknode: this looks destructive (" + dg.why + ") — running it because you typed it directly" }); const blk = { role: "system", text: "$ " + c + "\nrunning…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const lt = Tail.createTail(); coderShell(c, cwd, { ctl, onData: (d) => { Tail.pushTail(lt, d); blk.text = "$ " + c + "\n" + (Tail.tailLines(lt, 6).join("\n") || "running…"); renderSoon(); } }).then((r) => { const o = (r.output || "").replace(/[ \t\r\n]+$/, "").split("\n").map((l) => { l = l.replace(/\r+$/, ""); const k = l.lastIndexOf("\r"); return k >= 0 ? l.slice(k + 1) : l; }).join("\n"); /* a \r progress bar keeps its last frame */ blk.text = "$ " + c + "\n" + (o || "(no output)") + (r.code ? "\n[exit " + r.code + "]" : ""); bangLog.push({ cmd: c, output: o.length > 2000 ? o.slice(0, 2000) + "\n…[truncated]" : o, code: r.code }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }).catch((e) => { const msg = "error: " + (e && e.message || e); blk.text = "$ " + c + "\n" + msg; bangLog.push({ cmd: c, output: msg, code: 1 }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }); };
+    const runBangNow = (c) => { const dg = classifyDanger(c); if (dg.level !== "ok" && guard !== "off") transcript.push({ role: "system", text: "Darknode: this looks destructive (" + dg.why + ") — running it because you typed it directly" }); const blk = { role: "system", text: "$ " + c + "\nrunning…" }; transcript.push(blk); busy = true; ctl = makeCtl(); scroll = 0; render(); const lt = Tail.createTail(); coderShell(c, cwd, { ctl, user: true, onData: (d) => { Tail.pushTail(lt, d); blk.text = "$ " + c + "\n" + (Tail.tailLines(lt, 6).join("\n") || "running…"); renderSoon(); } }).then((r) => { const o = (r.output || "").replace(/[ \t\r\n]+$/, "").split("\n").map((l) => { l = l.replace(/\r+$/, ""); const k = l.lastIndexOf("\r"); return k >= 0 ? l.slice(k + 1) : l; }).join("\n"); /* a \r progress bar keeps its last frame */ blk.text = "$ " + c + "\n" + (o || "(no output)") + (r.code ? "\n[exit " + r.code + "]" : ""); bangLog.push({ cmd: c, output: o.length > 2000 ? o.slice(0, 2000) + "\n…[truncated]" : o, code: r.code }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }).catch((e) => { const msg = "error: " + (e && e.message || e); blk.text = "$ " + c + "\n" + msg; bangLog.push({ cmd: c, output: msg, code: 1 }); if (bangLog.length > 10) bangLog.splice(0, bangLog.length - 10); busy = false; ctl = null; render(); }); };
     // #note appends a durable memory to .nexus/NEXUS.md
     const addMemory = (line) => { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"); let c = ""; try { c = fs.readFileSync(md, "utf8"); } catch (_) {} const nx = addNote(c, line); if (nx === c) { transcript.push({ role: "system", text: "already in .nexus/NEXUS.md: " + line }); return; } fs.writeFileSync(md, nx); /* into the ## Notes section, wherever it sits */ transcript.push({ role: "system", text: "remembered → .nexus/NEXUS.md: " + line }); } catch (e) { transcript.push({ role: "system", text: "could not save note: " + e.message }); } };
     // ---- ansi-aware width helpers ----
@@ -2925,7 +2953,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       ["/index", "index the repo for code search; /index <question> finds the code it is about"], ["/map", "show the repo map; /map <task> ranks it for a task; /map on|off"], ["/verify", "detect + run this project's tests/build"], ["/radar", "codebase complexity + hotspot map"], ["/review-fast", "fast rule-based review of changed code (no AI)"], ["/diffexplain", "explain the current git diff"], ["/testgen", "scaffold tests for a function/file"], ["/snippet", "save / use a prompt macro"], ["/snippets", "list saved prompt macros"],
       ["/plan", "make & run an editable task checklist"], ["/git", "branch, status & recent commits"], ["/blame", "who last changed a file's lines"],
       ["/cowork", "strong model codes, weak model does cheap work"], ["/cheap", "lossless savers + measured spend · /cheap status · /cheap off"], ["/tight", "surgical edits — change only what differs (lossless)"], ["/lean", "ask for minimal output (saves output tokens) · /lean on|off"], ["/style", "output style: concise·explanatory·review·tdd·secure·teacher"], ["/effort", "claude thinking level — interactive slider (or low|medium|high|xhigh|max|ultracode)"], ["/estimate", "rough token/cost of a prompt before sending"], ["/fallback", "auto-switch model on rate-limit"],
-      ["/guard", "preflight destructive commands (enforce|warn|off)"], ["/sandbox", "fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off"], ["/acp", "ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off"], ["/permissions", "allow/deny tool rules — /allow /deny <rule>"], ["/impact", "same as /savings — cost-savings analysis"], ["/savings", "cross-session cost-savings analysis + 30d projection"], ["/cache", "serve exact-repeat read-only answers free (on/off/clear)"], ["/models", "list cloud & local models"], ["/api", "drive ANY model via an OpenAI-compatible API (OpenRouter, Groq, …)"], ["/recent", "recently changed files"], ["/keys", "keyboard shortcuts"], ["/docs", "Nexus docs: /docs <topic> or /docs <words> to search every command & key"], ["/gaps", "list TODO/FIXME markers · /gaps plan"], ["/dream", "consolidate the session into NEXUS.md memory"],
+      ["/guard", "preflight destructive commands (enforce|warn|off)"], ["/sandbox", "fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off"], ["/browser", "the AI's browser stays invisible · /browser silent|ask|visible · show · stop · log"], ["/acp", "ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off"], ["/permissions", "allow/deny tool rules — /allow /deny <rule>"], ["/impact", "same as /savings — cost-savings analysis"], ["/savings", "cross-session cost-savings analysis + 30d projection"], ["/cache", "serve exact-repeat read-only answers free (on/off/clear)"], ["/models", "list cloud & local models"], ["/api", "drive ANY model via an OpenAI-compatible API (OpenRouter, Groq, …)"], ["/recent", "recently changed files"], ["/keys", "keyboard shortcuts"], ["/docs", "Nexus docs: /docs <topic> or /docs <words> to search every command & key"], ["/gaps", "list TODO/FIXME markers · /gaps plan"], ["/dream", "consolidate the session into NEXUS.md memory"],
       ["/tree", "show the project file tree"], ["/theme", "change the color theme"],
       ["/color", "set the accent color · /color <name|0-255|#hex> · /color reset"], ["/colors", "list accent colors"], ["/gradient", "set the logo gradient · /gradient <theme|reset>"], ["/mouse", "toggle mouse capture · /mouse off to select & copy text"],
       ["/ai-prompt", "AI rewrites & sharpens your prompt, then loads it to edit/send"],
@@ -2959,7 +2987,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       { title: "Session", rows: [["/clear","start a new conversation"],["/chat-clear","clear the screen but keep the conversation in memory"],["/compact","summarize the conversation to free up context"],["/fixshell","repair the engine shell when commands fail with E2BIG, without /clear (check = report only, all = clear every snapshot)"],["/resume","reload the last saved session"],["/export","save the conversation to markdown (/export <file> to pick where)"],["/copy","copy the last reply to the clipboard"],["/undo","revert the last turn's file changes"],["/status","engine, model, tokens & cost"],["/recap","recap the session so far (/recap [on|off] for after-task recaps)"],["/title","name the terminal tab for this topic (/title [text|on|off])"],["/exit","quit Nexus"]] },
       { title: "Model & cost", rows: [["/model","pick the model (lists the catalog)"],["/engine","switch AI backend"],["/effort","thinking level: low … max | ultracode"],["/cost","session cost at exact list prices"],["/budget","set a spend cap in USD"],["/cheap","lossless token savings, zero quality loss"],["/tight","surgical minimal edits (lossless)"],["/cowork","strong model codes, weak model assists"],["/impact","tokens & cost you've saved"]] },
       { title: "Code & repo", rows: [["/diff","colored word-level diff of your changes"],["/commit","write a commit message & commit"],["/review","second opinion from another engine"],["/codereview","parallel reviewers + a verifier per finding, ranked by severity (--fix applies, --comment posts to a PR)"],["/test","generate & run tests for a file"],["/explain","explain the diff or a file in plain English"],["/plan","make & run an editable task checklist"],["/scan","quick TCP port scan of this machine or a domain you proved you own"],["/secrets","scan the repo for leaked credentials"]] },
-      { title: "Extend", rows: [["/feature","add your own command: /feature create <name> <what it does>"],["/commands","list your custom project commands"],["/open","live browser view of everything Nexus does · /open <tab>"],["/dashboard","start/stop the localhost web UI"],["/settings","all options, neatly arranged"],["/theme","change the color theme"],["/keys","the full keyboard-shortcut list"]] },
+      { title: "Extend", rows: [["/feature","add your own command: /feature create <name> <what it does>"],["/commands","list your custom project commands"],["/open","live browser view of everything Nexus does · /open <tab>"],["/dashboard","start/stop the localhost web UI"],["/browser","keep the AI's browser invisible (/browser silent|ask|visible), see it with /browser show"],["/settings","all options, neatly arranged"],["/theme","change the color theme"],["/keys","the full keyboard-shortcut list"]] },
       { title: "Input prefixes", rows: [["/command","run a command (type / to browse)"],["@file","attach a file or image (Tab completes the path)"],["!command","run a shell command (output goes to the AI)"],["#note","save a note to memory"]] },
     ];
     const KEY_SECTIONS = [
@@ -3002,6 +3030,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const fileGuard = makeFileState(); // stale-write guard: don't let a full overwrite clobber on-disk changes (persists across turns)
     const policyPrompt = () => { const pp = []; if (policy.protectedPaths && policy.protectedPaths.length) pp.push("Never create, edit, move or delete these protected paths: " + policy.protectedPaths.join(", ") + "."); if (policy.deniedCommands && policy.deniedCommands.length) pp.push("Never run commands matching: " + policy.deniedCommands.join(", ") + "."); if (policy.maxFilesPerTurn) pp.push("Change at most " + policy.maxFilesPerTurn + " file(s) per turn."); if (!policy.allowNetwork) pp.push("Do not make network requests."); return pp.length ? "\n\nSECURITY POLICY (enforced — follow exactly):\n- " + pp.join("\n- ") : ""; };
     let mcpServers = []; // connected { name, call, tools } (or { name, error })
+    const dropMcp = () => { for (const m of mcpServers) { try { m.cp && m.cp.kill(); } catch (_) {} } mcpServers = []; }; // a reconnect starts new processes: end the old ones, browsers included
     const mcpToolList = () => mcpServers.filter((s) => !s.error).flatMap((s) => (s.tools || []).map((t) => ({ full: "mcp__" + s.name + "__" + t.name, srv: s, name: t.name, desc: t.description || "" })));
     // saved prompt macros (.nexus/snippets.json) + a lightweight local codebase index (.nexus/index.json)
     let snippets = {}; try { snippets = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, ".nexus", "snippets.json"), "utf8"))) || {}; } catch (_) {}
@@ -3475,6 +3504,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       { const _ca = compactAt(); if (_ca > 0 && sess.ctxUsed != null) { const _u = Math.max(0, Math.min(100, Math.round((1 - sess.ctxUsed / _ca) * 100))); if (_u < 100) parts.push((_u <= 15 ? yellow : gray)(_u + "% until auto-compact")); } } // hide the redundant "100% until auto-compact" chip on a fresh/near-empty session (it duplicates "N% context")
       if (PAID[engine]) { const isSubscription = engine === "codex" && CODEX_LOCAL.authMode ? onPlan(engine) : (onPlan(engine) || (!process.env.ANTHROPIC_API_KEY && !process.env.OPENAI_API_KEY)); if (isSubscription) { /* subscription: nothing to show */ } else { const c = costCap && sess.cost >= costCap ? red : green; const est = !ENGINES[engine] || ENGINES[engine].kind !== "stream"; parts.push(sess.cost ? c((est ? "~$" : "$") + sess.cost.toFixed(4)) + (costCap ? gray("/" + costCap.toFixed(2)) : "") : gray("subscription")); } }
       
+      if (web.chip()) parts.push(cyan(web.chip()));
       if (gitBranch) parts.push(gray(gitBranch));
       if (nextQueue.length) parts.push(cyan(nextQueue.length + " queued"));
       if (runningShells) parts.push(yellow(runningShells + " shell" + (runningShells > 1 ? "s" : "")));
@@ -3499,6 +3529,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (composer.searchMode) return yellow("reverse search: ") + bold(composer.searchQuery) + gray("   ctrl+r older · enter accept · esc cancel");
       if (pasteNotice) return yellow("paste: ") + pasteNotice;
       if (linkNotice) return (linkNotice.ok ? green : yellow)(linkNotice.text);
+      if (pendingLink && !input) return yellow("press o to open ") + oneline(pendingLink.url, Math.max(20, (room || cols()) - 18));
       if (slashMatches().length || argMatches().length) { const full = "↑↓ select · tab complete · enter run · esc dismiss"; return gray(room != null && strWidth(full) > room ? "↑↓ select · enter run · esc" : full); }
       // persistent vim-mode tag whenever /vim is on (NORMAL is attention-grabbing)
       const vtag = composer.vim ? (composer.vimMode === "normal" ? bold(yellow("-- NORMAL --")) : green("-- INSERT --")) + gray(" · ") : "";
@@ -3541,6 +3572,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       "/cheap": () => [["status", "what each saver did this session"], ["off", "restore your settings from before /cheap"]],
       "/effort": () => [["low", "fast, less thinking"], ["medium", "balanced"], ["high", "deep reasoning"], ["xhigh", "harder problems"], ["max", "maximum thinking"], ["ultracode", "max + multi-agent workflows"]],
       "/guard": () => [["enforce", "block destructive commands"], ["warn", "warn but allow"], ["off", "no safety checks"]],
+      "/browser": () => [["silent", "the AI's browser is invisible; your real browser needs a yes (default)"], ["ask", "ask before any browser starts"], ["visible", "browsers open as configured"], ["show", "the page the AI is looking at"], ["stop", "close the AI's browser"], ["log", "sites it visited"]],
       "/sandbox": () => [["auto", "plan mode + untrusted repos (default)"], ["always", "every engine turn"], ["off", "never sandbox"]],
       "/acp": () => [["auto", "use ACP where the engine speaks it (default)"], ["off", "classic one-shot runs"]],
       "/marketplace": () => [["list", "installed packages"], ["install", "install from a local directory"], ["remove", "uninstall a package"], ["init", "scaffold a publishable package"]],
@@ -3945,6 +3977,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           case "/autocompact": return autoCompact;
           case "/guard": return guard !== "off";
           case "/sandbox": return sandboxMode !== "off";
+          case "/browser": return web.mode !== "visible";
           case "/acp": return acpMode !== "off";
           default: return null;
         }
@@ -4005,10 +4038,20 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // ---- model-driven question: pause the agent loop, show the Claude-style
     // multiple-choice card, and resolve with the user's pick (or {cancelled}
     // if they skip with Esc). The key loop drives pendingAsk via Ask.askKey. ----
+    const askWaiting = []; // one card at a time: a second question waits for the first answer
     const askUser = (question, options, extra) => new Promise((resolve) => {
-      pendingAsk = Object.assign({ question: String(question || ""), options: options || [], sel: 0, picked: [], text: "", resolve }, extra || {});
-      if (notify) { try { out.write("\x07"); } catch (_) {} osNotify("Nexus needs your answer", String(question || "")); } // the turn is paused on you — /notify also covers this
-      scroll = 0; render();
+      const show = () => {
+        pendingAsk = Object.assign({ question: String(question || ""), options: options || [], sel: 0, picked: [], text: "", resolve: (r) => { resolve(r); const next = askWaiting.shift(); if (next) next(); } }, extra || {});
+        if (notify) { try { out.write("\x07"); } catch (_) {} osNotify("Nexus needs your answer", String(question || "")); } // the turn is paused on you — /notify also covers this
+        scroll = 0; render();
+      };
+      if (pendingAsk) askWaiting.push(show); else show();
+    });
+    web.attach({
+      ask: async (q, options) => { engineWaits.n++; try { const r = await askUser(q, options, { sel: 1 }); return r.cancelled || r.typed ? -1 : r.index; } finally { engineWaits.n--; } }, // starts on "No": an Enter meant for the prompt must not allow anything
+      link: (l) => { if (l.openable) pendingLink = l; transcript.push({ role: "system", text: "the AI wanted to open " + l.url + gray(l.openable ? "  · press o to open" : "  · nothing was opened") }); renderSoon(); },
+      note: (t) => { transcript.push({ role: "system", text: t }); renderSoon(); },
+      openUrl: (u) => openAddress(u), change: () => renderSoon(),
     });
     // ---- the ask bridge: lets an EXTERNAL engine's model raise this same popup.
     // Lazily opened the first time an external engine launches; the out-of-process
@@ -4053,7 +4096,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // path for claude's --mcp-config, or null if the bridge couldn't open.
     const engineMcpServers = (readonly) => {
       const b = ensureAskBridge(); if (!b) return null;
-      try { return buildEngineMcpServers({ sockPath: b.sockPath, askMcpPath: ASK_MCP_PATH, userServers: loadMcpConfig(cwd) || {}, readonly: !!readonly }); } catch (_) { return null; }
+      try { return buildEngineMcpServers({ sockPath: b.sockPath, askMcpPath: ASK_MCP_PATH, userServers: loadMcpConfig(cwd) || {}, readonly: !!readonly, browser: web.context(cwd) }); } catch (_) { return null; }
     };
     const engineMcpConfigPath = (readonly) => { const servers = engineMcpServers(readonly); if (!servers) return null; try { return writeMcpConfigFile(ensureNexusDir(cwd), servers); } catch (_) { return null; } };
     // Per-engine injection of the ask bridge for the CLI engines (claude uses
@@ -4087,13 +4130,15 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       const args = m.acp.args({ model: mdl, help }); if (!args) return null;
       const env = {};
       if (m.acp.permEnv === "OPENCODE_CONFIG_CONTENT" && !process.env.OPENCODE_CONFIG_CONTENT && mode !== 3) { const ov = Acp.opencodePermOverlay(Acp.opencodeUserConfigs(cwd, NHOME)); if (ov) env.OPENCODE_CONFIG_CONTENT = ov; } // its tools ask Nexus; the user's own permission settings win
-      return { cmd: m.bin, args, env };
+      const ov = WebOverrides[eng] && web.mode !== "visible" ? WebOverrides[eng]({ cwd, ctx: web.context(cwd), skip: engineMcpServers(mode === 2) || {}, home: NHOME, env: process.env }) : null; // browser servers set up in the engine itself
+      if (ov && ov.content) env.OPENCODE_CONFIG_CONTENT = WebOverrides.opencodeContent(env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_CONFIG_CONTENT, ov.content);
+      return { cmd: m.bin, args, env, servers: ov && eng === "gemini" ? ov.servers : null }; // gemini: a session server replaces its own of the same name; opencode would run both
     };
     const ACP_KIND = { read: "Read", edit: "Update", delete: "Delete", move: "Move", search: "Search", execute: "Bash", think: "Think", fetch: "Fetch", switch_mode: "Mode", other: "Tool" };
     const acpEngineTurn = (L, mdl, fallback, T) => {
       const { block, textItem, stat, relOf, finish, promptText } = T;
       const eng = ENGINES[engine], plan = mode === 2, sb = sbxOpts();
-      const w = sb ? Sandbox.prepare(L.cmd, L.args, Object.assign({}, process.env, L.env), Object.assign({ cwd }, sb)) : { cmd: L.cmd, args: L.args, env: Object.assign({}, process.env, L.env), sandbox: null };
+      const _env = web.env(Object.assign({}, process.env, L.env)), w = sb ? Sandbox.prepare(L.cmd, L.args, _env, Object.assign({ cwd }, sb)) : { cmd: L.cmd, args: L.args, env: _env, sandbox: null };
       if (sb) onSandbox(w);
       const cards = new Map();
       const tcPath = (tc) => (tc.locations && tc.locations[0] && tc.locations[0].path) || (tc.input && typeof tc.input === "object" && (tc.input.path || tc.input.filePath || tc.input.filepath || tc.input.file_path)) || "";
@@ -4126,6 +4171,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       };
       const decide = async (tc) => {
         if (tc.kind === "execute" && Acp.commandOf(tc)) { const _sg = await ScanGuard.checkCommand(Acp.commandOf(tc), { entry: "acp" }); if (!_sg.allow) { settle(cardOf(tc), false, _sg.reason); transcript.push({ role: "system", text: "refused: " + _sg.reason }); renderSoon(); return "reject"; } } // scanners need proof of ownership
+        if (tc.kind === "execute" && Acp.commandOf(tc)) { const held = await web.check(Acp.commandOf(tc)); if (held.deny) { settle(cardOf(tc), false, held.deny); renderSoon(); return "reject"; } } // would open a window
         const pol = Acp.policyFor(mode, tc, check), c = cardOf(tc);
         if (pol.decision === "reject") { settle(c, false, pol.why); if (!/^plan mode/.test(pol.why || "")) transcript.push({ role: "system", text: pol.why }); renderSoon(); return "reject"; }
         if (pol.decision === "ask") {
@@ -4137,7 +4183,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
         return "allow";
       };
-      Acp.runTurn({ cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: promptText, plan, model: mdl, mcpServers: engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
+      Acp.runTurn({ cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: promptText, plan, model: mdl, mcpServers: L.servers ? Object.assign({}, engineMcpServers(plan), L.servers) : engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
         onText: (t) => { textItem().full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onThought: (t) => { let last = block.items[block.items.length - 1]; if (!last || last.type !== "thinking") { last = { type: "thinking", full: "" }; block.items.push(last); } last.full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onTool: (tc) => { cardOf(tc).label = tcLabel(tc); render(); },
@@ -4317,7 +4363,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     };
     const onResize = () => { lastLines = null; if (!loading) render(); }; // geometry changed — force a full repaint
     let sizePoll = null; // re-reads the window size: a missed SIGWINCH otherwise leaves every row drawn for the old width, and the terminal wraps them
-    const cleanup = () => { if (cleaned) return; cleaned = true; tuiActive = false; try { saveChat(); } catch (_) {} /* notes since the last turn (settings, theme, rewinds) survive a resume */ if (tick) { clearInterval(tick); tick = null; } if (_rsT) { clearTimeout(_rsT); _rsT = null; } if (sizePoll) { clearInterval(sizePoll); sizePoll = null; } if (_drainT) { clearTimeout(_drainT); _drainT = null; } if (_escTimer) { clearTimeout(_escTimer); _escTimer = null; } if (compact.cur) { try { compact.cur.ctl.kill(); } catch (_) {} } if (ctl && ctl.kill) try { ctl.kill(); } catch (_) {} try { bgJobs.killAll(); } catch (_) {} try { if (dashServer) dashServer.close(); } catch (_) {} for (const s of mcpServers) { try { s.cp && s.cp.kill(); } catch (_) {} } try { askBridge && askBridge.close(); } catch (_) {} try { process.stdin.setRawMode(false); } catch (_) {} process.stdin.pause(); process.stdin.removeAllListeners("data"); out.removeListener("resize", onResize); process.removeListener("exit", cleanup); process.removeListener("SIGINT", onSigint); process.removeListener("SIGTERM", onSigterm); process.removeListener("SIGHUP", onHup); process.removeListener("uncaughtException", onFatal); process.removeListener("unhandledRejection", onRejection); try { term.teardown(); } catch (_) {} };
+    const cleanup = () => { if (cleaned) return; cleaned = true; tuiActive = false; try { saveChat(); } catch (_) {} /* notes since the last turn (settings, theme, rewinds) survive a resume */ if (tick) { clearInterval(tick); tick = null; } if (_rsT) { clearTimeout(_rsT); _rsT = null; } if (sizePoll) { clearInterval(sizePoll); sizePoll = null; } if (_drainT) { clearTimeout(_drainT); _drainT = null; } if (_escTimer) { clearTimeout(_escTimer); _escTimer = null; } if (compact.cur) { try { compact.cur.ctl.kill(); } catch (_) {} } if (ctl && ctl.kill) try { ctl.kill(); } catch (_) {} try { bgJobs.killAll(); } catch (_) {} try { if (dashServer) dashServer.close(); } catch (_) {} for (const s of mcpServers) { try { s.cp && s.cp.kill(); } catch (_) {} } try { askBridge && askBridge.close(); } catch (_) {} try { web.close(); } catch (_) {} try { process.stdin.setRawMode(false); } catch (_) {} process.stdin.pause(); process.stdin.removeAllListeners("data"); out.removeListener("resize", onResize); process.removeListener("exit", cleanup); process.removeListener("SIGINT", onSigint); process.removeListener("SIGTERM", onSigterm); process.removeListener("SIGHUP", onHup); process.removeListener("uncaughtException", onFatal); process.removeListener("unhandledRejection", onRejection); try { term.teardown(); } catch (_) {} };
     tuiActive = true;
     const onFatal = (e) => { const sig = e === "SIGINT" || e === "SIGTERM"; try { term.teardown(); } catch (_) {} try { cleanup(); } catch (_) {} if (e && e instanceof Error) { try { process.stderr.write("\nNexus exited on error: " + e.message + "\n"); } catch (_) {} } try { resolve(); } catch (_) {} if (sig) process.exit(0); };
     const onSigint = () => onFatal("SIGINT"), onSigterm = () => onFatal("SIGTERM");
@@ -4334,6 +4380,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const submit = (text) => {
       if (compact.on) { nextQueue.push(text); render(); return; } // runs once the compaction finishes
       if (!bgResumeTexts.delete(text)) bgResumes = 0;
+      pendingLink = null;
       clearPending = false; // sending a message cancels a pending /clear confirmation
       // Only enforce budget cap on API-billed engines, not Claude Max subscription
       const isSubEngine = onPlan(engine);
@@ -4418,6 +4465,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         for (const it of block.items) if (it.type === "tool" && it.status === "run") { it.status = res && res.interrupted ? "err" : "ok"; it.interrupted = !!(res && res.interrupted); it.end = Date.now(); }
         const sentNow = !!(ctl && ctl.sendNow); // stopped by Ctrl+X / Ctrl+S to run the next prompt
         runningShells = 0; activeAgents = 0; ctl = null;
+        if (res && res.interrupted) web.stop(); // no browser keeps running for a stopped turn
         const bgCut = (res && !res.interrupted && res.bgCut) || 0; // Claude Code exited with background agents mid-task
         for (const rg of agents) if (rg.status === "run" && rg.native === false) finishAgent(rg, (res && res.interrupted) || bgCut ? "stopped" : "ok"); // any Claude sub-agent still open when the turn ends
         if (!block.items.length || !block.items.some((i) => i.type === "text" && i.full.trim())) { const t = textItem(); if (!t.full.trim()) t.full = res && res.interrupted ? "(interrupted)" : (res && res.output) || "(no output)"; }
@@ -4730,7 +4778,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               else if (name === "multi_edit" || name === "multiedit") { const fp = path.resolve(cwd, a.path); if (fs.existsSync(fp) && !fileGuard.hasSeen(fp)) throw new Error(unreadEditError(a.path)); const _rd = readEditable(fp, a.path), t = _rd.error ? null : _rd.text; if (t == null) result = { error: _rd.error }; else { const edits = (a.edits || a.changes || []).map((e) => ({ find: e.find || e.old || e.search, replace: e.replace == null ? (e.new == null ? "" : e.new) : e.replace, replaceAll: e.replace_all || e.replaceAll })); const r = applyEditsFlexible(t, edits); if (!r.ok) result = { error: r.error }; else { const sec = policy.blockSecrets ? scanSecrets(edits.map((e) => String(e.replace == null ? "" : e.replace)).join("\n")) : []; /* only the NEW text — a secret-shaped value already in the file is not introduced by this edit */ if (sec.length) { result = { error: "BLOCKED by policy: edit would introduce " + sec.join(", ") }; blocked = true; } else if (r.content === t) { result = { ok: true, note: "no change — every edit was a no-op, nothing was written" }; } else { fs.writeFileSync(fp, r.content); delete readCache[fp]; fileGuard.recordWrite(fp, r.content); invalidateRepoMap(); result = Object.assign({ ok: true, edits: r.applied.length, flexible: r.applied.filter((x) => x.mode === "flexible").length }, changedRegion(t, r.content, 16) || {}); } } } }
               else if (name === "apply_patch" || name === "patch") { const diff = a.patch || a.diff || a.content || a.input || ""; const filesP = parsePatch(diff); if (!filesP.length) result = { error: "no hunks parsed from the patch (need a unified diff with @@ hunks, or a *** Begin Patch envelope)" }; else { let failed = null; const planW = []; for (const f of filesP) { if (!f.file) { failed = "a hunk had no target file (need --- a/path / +++ b/path headers)"; break; } const rp = path.resolve(cwd, f.file); const rel = path.relative(cwd, rp); if (rel.startsWith("..") || path.isAbsolute(rel) || !Jail.resolveInJail(f.file, cwd).inside) { failed = f.file + ": path escapes the workspace"; break; } const pc = policyCheck(policy, { type: "edit", path: f.file }); if (!pc.allow) { failed = f.file + ": blocked by policy — " + pc.reason; break; } if (f.op === "delete" || f.op === "move") { failed = f.file + ": the patch " + (f.op === "delete" ? "deletes this file" : "moves it to " + f.to) + " - apply_patch only edits and creates files; use " + (f.op === "delete" ? "delete{path}" : "move{from,to} first, then patch the new path") + " (nothing was applied)"; break; } let cont = ""; if (fs.existsSync(rp)) { if (f.op !== "add" && !fileGuard.hasSeen(rp)) { failed = f.file + ": " + unreadEditError(f.file); break; } const _rd = readEditable(rp, f.file); if (_rd.error) { failed = f.file + ": " + _rd.error; break; } cont = _rd.text; } const ap = f.op === "add" ? (cont ? { ok: false, error: "already exists, but the patch creates it as a new file (*** Add File or --- /dev/null) - send update hunks instead" } : { ok: true, content: f.hunks.length ? f.hunks[0].after.join("\n") + (f.hunks[0].noEol ? "" : "\n") : "" }) : applyHunks(cont, f.hunks); if (!ap.ok) { failed = f.file + ": " + ap.error; break; } if (policy.blockSecrets) { const added = f.hunks.map((h) => { const had = new Set(h.before); return h.after.filter((l) => !had.has(l)).join("\n"); }).join("\n"); const _ps = scanSecrets(added); if (_ps.length) { failed = f.file + ": patch would introduce " + _ps.join(", "); break; } } /* only ADDED lines — an existing secret-shaped value is not introduced by this patch */ planW.push({ rp, file: f.file, content: ap.content, before: cont }); } if (failed) { result = { error: failed }; if (/blocked by policy|secret/.test(failed)) { blocked = true; } } else { for (const p of planW) { fs.mkdirSync(path.dirname(p.rp), { recursive: true }); fs.writeFileSync(p.rp, p.content); delete readCache[p.rp]; fileGuard.recordWrite(p.rp, p.content); stat.files.add(base(p.file)); const rr = relOf(p.file); if (rr) stat.paths.add(rr); } invalidateRepoMap(); result = { ok: true, files: planW.map((p) => p.file) }; if (planW.length === 1) Object.assign(result, changedRegion(planW[0].before, planW[0].content, 16) || {}); else { result.changed = {}; for (const p of planW) { const cr = changedRegion(p.before, p.content); if (cr) result.changed[p.file] = "lines " + cr.lines; } } } } }
               else if (name === "run_command") { const r = await coderShell(a.command, cwd, { ctl, sandbox: sbxOpts() || undefined, onSandbox, timeoutMs: (require("./lib/nexus/wait-for").parseSecs(a.timeout_s) * 1000) || undefined, onData: (d) => Tail.pushTail(card.live || Object.defineProperty(card, "live", { value: Tail.createTail(), configurable: true }).live, d) /* non-enumerable: never written to session.json */ }); delete card.live; const _out = compactOutput(r.output, lean ? 2000 : (trimOutput ? 4000 : 1e9)); const _d = diagnose(_out, r.code, a.command); result = { code: r.code, output: _out + diagAnnotate(_d) }; if (_d) result.diagnosis = _d.category; }
-              else if (name === "run_background") { if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else { const p = _cp.spawn(process.platform === "win32" ? "cmd" : "sh", process.platform === "win32" ? ["/c", a.command] : ["-c", a.command], { cwd, env: process.env, detached: process.platform !== "win32" }); const id = bgJobs.start(a.command, p, Date.now()); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => bgJobs.append(id, d)); p.stderr && p.stderr.on("data", (d) => bgJobs.append(id, d)); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
+              else if (name === "run_background") { let held; if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else if ((held = await Web.host().check(a.command)).deny) result = { error: held.deny }; else { const p = _cp.spawn(process.platform === "win32" ? "cmd" : "sh", process.platform === "win32" ? ["/c", a.command] : ["-c", a.command], { cwd, env: Web.host().env(), detached: process.platform !== "win32" }); const id = bgJobs.start(a.command, p, Date.now()); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => bgJobs.append(id, d)); p.stderr && p.stderr.on("data", (d) => bgJobs.append(id, d)); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
               else if (name === "check_background") { if (a.id || a.job) { a.id = a.id || a.job; const j = bgJobs.get(a.id); if (!j) result = { error: "no such job " + a.id + bgJobs.known() }; else if (a.full) { result = { id: j.id, status: j.status, code: j.code, output: compactOutput(collapseRepeats(bgJobs.tail(a.id, 6000)).text, 4000) }; bgJobs.readNew(a.id); } else {
                 // only what the agent hasn't seen yet — re-sending the same tail on every poll is pure waste
                 const nw = bgJobs.readNew(a.id); const txt = compactOutput(collapseRepeats(nw.text).text, 4000);
@@ -4752,7 +4800,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               }
               else if (name === "stop_background") { const _k = bgJobs.key(a.id || a.job); const _j = _k && bgJobs.get(_k); if (!_j) result = { error: (a.id || a.job ? "no such job " + (a.id || a.job) : "stop_background needs a job id") + bgJobs.known() }; else { const _was = _j.status; bgJobs.stop(_k); result = _was === "running" ? { ok: true, stopped: _k, note: "killed with its child processes" } : { ok: true, stopped: _k, note: "it had already " + (_was === "done" ? "exited (code " + _j.code + ")" : _was) }; } }
               else if (name === "spawn_agents") { const tasks = (a.tasks || []).map(String).filter(Boolean).slice(0, 8); const actls = tasks.map(() => makeCtl()); const regs = tasks.map((tk, i) => addAgent(tk, { native: engine !== "claude", engine, ctl: actls[i] })); render(); const outs = await runSubagents(engine, tasks, cwd, mdl, (i, phase, out) => { if (phase === "done" && regs[i].status === "run") finishAgent(regs[i], /^error:/.test(String(out || "")) ? "fail" : "ok", out); render(); }, ctl, undefined, actls); regs.forEach((rg, i) => { if (rg.status === "run") finishAgent(rg, "ok", outs[i]); }); result = { agents: outs.map((o2, i) => ({ task: tasks[i], result: (o2 || "").slice(0, 1500) })) }; }
-              else if (String(name).startsWith("mcp__")) { const srv = mcpServers.find((s) => !s.error && String(name).slice(5).startsWith(s.name + "__")); if (!srv) result = { error: "MCP tool not connected: " + name }; else { const tool = String(name).slice(5 + srv.name.length + 2); const r = await srv.call("tools/call", { name: tool, arguments: a }, 600000); /* 20 s is the handshake limit; a real tool (browser, query, build) can take minutes */ result = r && r.isError ? { error: resultText(r.content || "MCP tool failed") } : { content: resultText((r && r.content) || r) }; } } // isError: the tool ran and failed - the model must not read it as a success
+              else if (String(name).startsWith("mcp__")) { const srv = mcpServers.find((s) => !s.error && String(name).slice(5).startsWith(s.name + "__")); if (!srv) result = { error: "MCP tool not connected: " + name }; else { const tool = String(name).slice(5 + srv.name.length + 2); const { __act: _, ...sent } = a; /* ours: strict servers refuse unknown keys */ const r = await srv.call("tools/call", { name: tool, arguments: sent }, 600000); /* 20 s is the handshake limit; a real tool (browser, query, build) can take minutes */ result = r && r.isError ? { error: resultText(r.content || "MCP tool failed") } : { content: resultText((r && r.content) || r) }; } } // isError: the tool ran and failed - the model must not read it as a success
               else if (name === "discover") { result = { tools: discoverTools(a.query || a.q || "", TOOL_CATALOG.concat(mcpToolList().map((m) => [m.full, m.desc]))) }; }
               else if (name === "repo_map" || name === "repomap" || name === "map") { const rm = getRepoMap({ fresh: !!a.fresh }); result = rm && rm.map ? { map: rm.text, files: rm.map.fileCount, symbols: rm.map.symbolCount } : { error: "could not build a repo map here" }; }
               else if (name === "find_symbol" || name === "symbol" || name === "goto") { const rm = getRepoMap(); const q = a.name || a.symbol || a.query || a.q || ""; const hits = rm && rm.map ? findSymbol(rm.map, q, { limit: 20 }) : []; result = hits.length ? { symbol: q, definitions: hits } : { symbol: q, definitions: [], note: "no definition found in the repo map — try search{pattern} for usages" }; }
@@ -5103,7 +5151,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         for (let att = 1; att <= 5 && !(ctl && ctl.stopped); att++) {
           attempts = att;
           const rc = { type: "tool", id: "wr" + att, name: "Bash", label: "Bash(" + oneline(command, 40) + ")", status: "run", start: Date.now() }; block.items.push(rc); render();
-          const r = await coderShell(command, cwd, { ctl }); rc.status = r.code === 0 ? "ok" : "err"; // ctl: Esc stops a hung attempt now, not after the 120s timeout rc.end = Date.now(); rc.detail = oneline(r.output, 260); render();
+          const r = await coderShell(command, cwd, { ctl, user: true }); rc.status = r.code === 0 ? "ok" : "err"; // ctl: Esc stops a hung attempt now, not after the 120s timeout rc.end = Date.now(); rc.detail = oneline(r.output, 260); render();
           if (ctl && ctl.stopped) break;
           if (r.code === 0) { const t = ensureText(block); t.full += (t.full ? "\n" : "") + "command passed on attempt " + att + "."; passed = true; break; }
           if (att === 5) break;
@@ -5299,6 +5347,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
 
     // ---- localhost dashboard (/dashboard, /open) — live web view of this agent session ----
     let dashServer = null;              // { url, port, close } once started
+    // An address that came from an AI's command: on Windows never through cmd.exe, where "&" would start a second command.
+    const openAddress = (u) => { if (/^https?:/i.test(u)) return openLink(u); if (process.platform !== "win32") return openUrl(u); try { const ch = _cp.spawn("rundll32", ["url.dll,FileProtocolHandler", u], { stdio: "ignore", detached: true }); ch.on("error", () => {}); ch.unref(); return true; } catch (_) { return false; } };
     // Open a URL in the user's default browser (cross-platform, fire-and-forget).
     const openUrl = (u) => {
       try {
@@ -5394,7 +5444,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // only reads state, so it is safe to run while the agent is working.
     const SIDE_CMDS = new Set(["/cost", "/status", "/context", "/turns", "/ledger", "/costtips", "/cheaper", "/tokens", "/warm", "/savings", "/impact", "/session", "/activity", "/keys", "/compat", "/estimate", "/recent", "/tree", "/stats", "/pins", "/help", "/docs"]);
     const sideName = (t) => { const m = /^\/[^\s]+/.exec(String(t || "").trim()); return m ? m[0].toLowerCase() : ""; };
-    const isInstant = (t) => { const c = sideName(t); if (aliases[c] || customCmds[c]) return false; return c === "/btw" || c === "/pager" || c === "/less" || c === "/find" || SIDE_CMDS.has(c); }; // your alias/custom command of the same name wins (it may start a turn)
+    const isInstant = (t) => { const c = sideName(t); if (aliases[c] || customCmds[c]) return false; return c === "/btw" || c === "/pager" || c === "/less" || c === "/find" || c === "/browser" || SIDE_CMDS.has(c); }; // your alias/custom command of the same name wins (it may start a turn)
     let _inSide = false;
     const runSide = (t) => {
       const n0 = transcript.length;
@@ -5513,7 +5563,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         });
       }
       else if (cmd === "/trust") {
-        if (trustRepo(cwd)) { _untrustedRepoConfig = false; if (_heldRepoApi) { applyRepoApi(_heldRepoApi); _heldRepoApi = null; } if (heldAllow.length) { perms.allow = heldAllow.concat(perms.allow.filter((r) => !heldAllow.includes(r))); heldAllow = []; } mcpServers = []; connectMcp().then(() => render()); transcript.push({ role: "system", text: "trusted this workspace (" + gray(cwd) + ") — its .nexus MCP servers and permission allow rules now load; hooks and any policy.json relaxations apply on next launch." }); }
+        if (trustRepo(cwd)) { _untrustedRepoConfig = false; if (_heldRepoApi) { applyRepoApi(_heldRepoApi); _heldRepoApi = null; } if (heldAllow.length) { perms.allow = heldAllow.concat(perms.allow.filter((r) => !heldAllow.includes(r))); heldAllow = []; } dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "trusted this workspace (" + gray(cwd) + ") — its .nexus MCP servers and permission allow rules now load; hooks and any policy.json relaxations apply on next launch." }); }
         else transcript.push({ role: "system", text: red("could not record trust") });
       }
       else if (cmd === "/mcp") {
@@ -5524,10 +5574,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           const name = (ps[1] || "").toLowerCase(); const e = catalogGet(name);
           if (!e) transcript.push({ role: "system", text: name ? ("unknown catalog server '" + name + "' — /mcp catalog to browse") : "usage: /mcp add <name>   (see /mcp catalog)" });
           else if (!isRepoTrusted(cwd) && repoDefinesCommands(cwd)) transcript.push({ role: "system", text: yellow("this workspace isn't trusted and already defines MCP servers or hooks") + " (.nexus/mcp.json, .mcp.json, .nexus/hooks.json) — adding a server would trust them too. Review those files, run " + cyan("/trust") + ", then " + cyan("/mcp add " + name) + "." });
-          else { const cfg = addServerToConfig({ mcpServers: loadMcpConfig(cwd) || {} }, name); if (writeMcp(cfg)) { trustRepo(cwd); _untrustedRepoConfig = false; mcpServers = []; connectMcp().then(() => render()); transcript.push({ role: "system", text: "added " + cyan(name) + " → .nexus/mcp.json" + (e.needsEnv ? "\n  " + yellow("set env first: " + e.needsEnv.join(", ")) : "") + (e.note ? "\n  " + gray("note: " + e.note) : "") + "\n  connecting…  " + gray("(first run may npx/uvx-install the server)") }); } else transcript.push({ role: "system", text: "could not write .nexus/mcp.json" }); }
+          else { const cfg = addServerToConfig({ mcpServers: loadMcpConfig(cwd) || {} }, name); if (writeMcp(cfg)) { trustRepo(cwd); _untrustedRepoConfig = false; dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "added " + cyan(name) + " → .nexus/mcp.json" + (e.needsEnv ? "\n  " + yellow("set env first: " + e.needsEnv.join(", ")) : "") + (e.note ? "\n  " + gray("note: " + e.note) : "") + "\n  connecting…  " + gray("(first run may npx/uvx-install the server)") }); } else transcript.push({ role: "system", text: "could not write .nexus/mcp.json" }); }
         }
-        else if (sub === "remove" || sub === "rm") { const name = (ps[1] || "").toLowerCase(); const cur = loadMcpConfig(cwd) || {}; if (!cur[name]) transcript.push({ role: "system", text: "no server '" + name + "' in .nexus/mcp.json" }); else { writeMcp(removeServerFromConfig({ mcpServers: cur }, name)); mcpServers = []; connectMcp().then(() => render()); transcript.push({ role: "system", text: "removed " + name + " — reconnecting the rest…" }); } }
-        else if (sub === "connect" || sub === "reconnect") { mcpServers = []; connectMcp().then(() => render()); transcript.push({ role: "system", text: "reconnecting MCP servers (bundled + .nexus/mcp.json)…" }); }
+        else if (sub === "remove" || sub === "rm") { const name = (ps[1] || "").toLowerCase(); const cur = loadMcpConfig(cwd) || {}; if (!cur[name]) transcript.push({ role: "system", text: "no server '" + name + "' in .nexus/mcp.json" }); else { writeMcp(removeServerFromConfig({ mcpServers: cur }, name)); dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "removed " + name + " — reconnecting the rest…" }); } }
+        else if (sub === "connect" || sub === "reconnect") { dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "reconnecting MCP servers (bundled + .nexus/mcp.json)…" }); }
         else if (!mcpServers.length && !loadMcpConfig(cwd)) transcript.push({ role: "system", text: (process.env.DARKNODE_NO_DEFAULT_MCP ? "bundled MCP servers are disabled (DARKNODE_NO_DEFAULT_MCP).\n  " : "bundled MCP servers still connecting… (first launch npx/uvx-installs them). Run /mcp again in a moment.\n  ") + cyan("/mcp add github") + gray("   · or playwright · exa · notion · postgres · …  ·  /mcp catalog to browse") + "\n  The claude engine AND any local/API model get the tools." });
         else if (!mcpServers.length) transcript.push({ role: "system", text: "MCP servers are still connecting… run /mcp again in a moment" });
         else transcript.push({ role: "system", text: "MCP servers " + green("(★ = bundled with Nexus)") + ":\n" + mcpServers.map((s) => s.error ? ("  " + red("×") + " " + s.name + (s.bundled ? green(" ★") : "") + "  — " + s.error) : ("  " + green("●") + " " + s.name + (s.bundled ? green(" ★") : "") + "  — " + (s.tools || []).length + " tool(s): " + (s.tools || []).map((t) => t.name).slice(0, 8).join(", ") + ((s.tools || []).length > 8 ? gray(" +" + ((s.tools || []).length - 8) + " more") : ""))).join("\n") + "\n  any model calls these as mcp__<server>__<tool>  ·  /mcp add <name> · /mcp catalog · /mcp remove <name>" + (mcpServers.some((s) => s.error) ? "  ·  /mcp reconnect retries the failed ones" : "") }); }
@@ -5834,6 +5884,20 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
       }
       else if (cmd === "/bench") { if (!argstr) transcript.push({ role: "system", text: "usage: /bench <prompt> — runs it on each engine and reports a speed / tokens / cost table" }); else benchEngines(argstr); }
+      else if (cmd === "/browser") {
+        const a = (arg || "").trim().toLowerCase(), say = (text) => transcript.push({ role: "system", text });
+        const what = { silent: "the AI's browser is invisible, and it asks before using your real one", ask: "Nexus asks before the AI starts any browser", visible: "browsers open as they are configured" };
+        if (what[a]) {
+          web.setMode(a); saveSetting("browser", a); pendingLink = null;
+          for (const m of mcpServers.filter((x) => x.web)) { try { m.cp.kill(); } catch (_) {} mcpConnect(m.name, m.own, cwd).then((c) => { const i = mcpServers.indexOf(m); if (i >= 0) mcpServers[i] = c; else if (c.cp) c.cp.kill(); render(); }); } // the ones already running keep their old window setting
+          say("browser set to " + cyan(a) + ": " + what[a]);
+        }
+        else if (a === "show") web.show().then((r) => { if (r.error) say("nothing to show: " + r.error); else { openUrl(r.file); say((r.url ? "the AI is on " + r.url + "\n  " : "") + gray("screenshot: ") + r.file); } render(); });
+        else if (a === "stop") { const n = web.stop(); say(n ? "closed the AI's browser" + (n > 1 ? "s (" + n + ")" : "") : "no browser is in use"); }
+        else if (a === "log") { const l = web.log(30); say(l.length ? "sites the AI's browser visited " + gray("(newest last, without query strings · " + web.logFile + ")") + "\n" + l.map((x) => "  " + gray(String(x.at).slice(0, 16).replace("T", " ")) + "  " + x.url).join("\n") : "no sites logged yet"); }
+        else say((a ? "unknown option '" + a + "'. " : "") + "browser is " + cyan(web.mode) + ": " + what[web.mode] + "\n  " + (web.chip() || "no browser is in use")
+          + "\n" + gray("  /browser silent|ask|visible · show = see its page · stop = close it · log = sites it visited\n  it has no logins: a site that needs a sign-in, or blocks invisible browsers, needs /browser visible or your own browser"));
+      }
       else if (cmd === "/sandbox") {
         const a = Sandbox.normMode(arg);
         if (a) { sandboxMode = a; saveSetting("sandbox", a); sbxNoted.clear(); }
@@ -5869,7 +5933,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           }
           render(); return;
         }
-        const v = { engine, model: (sess.model && sess.model !== engine ? sess.model : ""), effort, fallback, style, lean, cowork, costCap, cost: sess.cost, mode: (MODES[mode] && MODES[mode].k) || "auto-accept", guard, sandbox: sandboxMode, acp: acpMode, policyOrg: policy.org, audit: policy.audit, redact, offline, notify, shareUsage: settingsStore.value.shareUsage, ctxPct: sess.ctxWindow ? Math.min(100, Math.round((sess.ctxUsed / sess.ctxWindow) * 100)) : null, pins: pinned.size, bgRunning: bgJobs.running() };
+        const v = { engine, model: (sess.model && sess.model !== engine ? sess.model : ""), effort, fallback, style, lean, cowork, costCap, cost: sess.cost, mode: (MODES[mode] && MODES[mode].k) || "auto-accept", guard, sandbox: sandboxMode, browser: web.mode, acp: acpMode, policyOrg: policy.org, audit: policy.audit, redact, offline, notify, shareUsage: settingsStore.value.shareUsage, ctxPct: sess.ctxWindow ? Math.min(100, Math.round((sess.ctxUsed / sess.ctxWindow) * 100)) : null, pins: pinned.size, bgRunning: bgJobs.running() };
         // on/off values read green/red at a glance, matching the slash-menu toggle colours
         const onOff = (x) => /^on\b/i.test(x) ? green(x) : /^off$/i.test(x) ? red(x) : x;
         let text = bold("Settings") + gray("   change any option with the command shown");
@@ -6125,7 +6189,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/review-fast" || cmd === "/reviewfast") { try { transcript.push({ role: "system", text: autoReview(arg || "", cwd) }); } catch (e) { transcript.push({ role: "system", text: "review-fast failed: " + e.message }); } }
       else if (cmd === "/diffexplain" || cmd === "/diff-explain") { try { transcript.push({ role: "system", text: explainDiff(arg || "", cwd) }); } catch (e) { transcript.push({ role: "system", text: "diff-explain failed: " + e.message }); } }
       else if (cmd === "/testgen" || cmd === "/test-gen") { try { transcript.push({ role: "system", text: generateTests(arg || "", cwd) }); } catch (e) { transcript.push({ role: "system", text: "testgen failed: " + e.message }); } }
-      else if (cmd === "/verify") { const cmds = detectVerify(); const kind = (arg || "").trim().toLowerCase(); const chosen = (kind && cmds[kind]) ? { kind, cmd: cmds[kind] } : pickVerify(cmds); if (!chosen) { transcript.push({ role: "system", text: "no test/build command detected here. Detected: " + (Object.keys(cmds).filter((k) => k !== "source" && k !== "pm").join(", ") || "none") }); } else { transcript.push({ role: "system", text: "verifying: " + chosen.cmd + "  (" + chosen.kind + ")…" }); render(); coderShell(chosen.cmd, cwd).then((r) => { transcript.push({ role: "system", text: (r.code === 0 ? green("✓ verify passed") : red("✗ verify failed (exit " + r.code + ")")) + "  " + chosen.cmd + "\n" + compactOutput(r.output, 4000) }); render(); }); } }
+      else if (cmd === "/verify") { const cmds = detectVerify(); const kind = (arg || "").trim().toLowerCase(); const chosen = (kind && cmds[kind]) ? { kind, cmd: cmds[kind] } : pickVerify(cmds); if (!chosen) { transcript.push({ role: "system", text: "no test/build command detected here. Detected: " + (Object.keys(cmds).filter((k) => k !== "source" && k !== "pm").join(", ") || "none") }); } else { transcript.push({ role: "system", text: "verifying: " + chosen.cmd + "  (" + chosen.kind + ")…" }); render(); coderShell(chosen.cmd, cwd, { user: true }).then((r) => { transcript.push({ role: "system", text: (r.code === 0 ? green("✓ verify passed") : red("✗ verify failed (exit " + r.code + ")")) + "  " + chosen.cmd + "\n" + compactOutput(r.output, 4000) }); render(); }); } }
       else if (cmd === "/map") { const a2 = (arg || "").trim().toLowerCase(); if (a2 === "off") { repoMapOn = false; saveSetting("map", false); transcript.push({ role: "system", text: "repo map off — new sessions/turns won't be auto-oriented (turn back on with /map on). (saved)" }); } else if (a2 === "on") { repoMapOn = true; repoMapSent = false; saveSetting("map", true); transcript.push({ role: "system", text: "repo map on — the next turn will orient the agent with a ranked file+symbol map. (saved)" }); } else if (argstr) { const rm = rankedRepoMap(argstr, { fresh: true }); transcript.push({ role: "system", text: rm ? rm.text : "no source files found to map here." }); } else { const rm = getRepoMap({ fresh: true }); transcript.push({ role: "system", text: rm && rm.map && rm.map.fileCount ? rm.text : "no source files found to map here." }); } }
       else if (cmd === "/snippet" || cmd === "/snip") {
         const sub = arg, name = argstr.split(/\s+/)[1], body = saveBody(argstr);
@@ -6981,6 +7045,13 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         if (s === "\x0e") { composer.text = input; composer.cursor = curPos; composer.historyNext(); input = composer.text; curPos = composer.cursor; hIdx = composer.histIndex; menuSel = 0; render(); return; } // Ctrl+N
       }
 
+      // ---- "o" on an empty prompt opens the address an AI's command wanted to open. It is typed as
+      // usual and opens only if nothing follows, so a message starting with "o" is never lost ----
+      if (s === "o" && pendingLink && !input && !cm.length) {
+        const l = pendingLink, go = () => { pendingLink = null; linkNotice = { text: (openAddress(l.url) ? "opened " : "could not open ") + l.url, ok: true }; const n = linkNotice; setTimeout(() => { if (linkNotice === n) { linkNotice = null; render(); } }, 2500); render(); };
+        if (composer.vim && composer.vimMode === "normal") { go(); return; }
+        setTimeout(() => { if (pendingLink !== l || composer.text !== "o") return; input = ""; curPos = 0; composer.text = ""; composer.cursor = 0; go(); }, 350);
+      }
       // ---- during a turn: Esc / Ctrl+C interrupt; other keys buffer & queue ----
       if (busy) {
         // Ctrl+X / Ctrl+S — "send now": queue the current draft (if any) at the

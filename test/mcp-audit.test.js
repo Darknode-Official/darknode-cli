@@ -127,7 +127,7 @@ function runAsk(input, env) {
   group("MCP client (darknode.js mcpConnect) against a paginating server that can fail or die");
   {
     const src = fs.readFileSync(path.join(__dirname, "..", "darknode.js"), "utf8"), i = src.indexOf("function mcpConnect("), body = src.slice(i, src.indexOf("\n// ---------- Hooks", i));
-    const mcpConnect = new Function("_cp", "require", body + "\nreturn mcpConnect;")(cp, require);
+    const mcpConnect = new Function("_cp", "require", "Web", "prepareServer", "isBrowserServer", body + "\nreturn mcpConnect;")(cp, require, { host: () => ({ context: () => ({ mode: "visible" }), env: () => process.env }) }, (n, s) => s, () => null);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nxmcpcli-")), srv = path.join(dir, "srv.js");
     fs.writeFileSync(srv, `let b="";process.stdin.on("data",(d)=>{b+=d;let n;while((n=b.indexOf("\\n"))>=0){const m=JSON.parse(b.slice(0,n));b=b.slice(n+1);if(m.id==null)continue;const r=(x)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:x})+"\\n");
 if(m.method==="initialize")r({protocolVersion:"2024-11-05",capabilities:{tools:{}},serverInfo:{name:"t",version:"1"}});
