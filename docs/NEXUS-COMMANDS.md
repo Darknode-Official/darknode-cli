@@ -80,7 +80,7 @@ From a shell (Linux and macOS): nexus bg starts a session in the background, nex
 - `/clear` — start a fresh chat
 - `/chat-clear` — clear the screen, keep the conversation memory
 - `/compact` — summarize & shrink the context
-- `/trust` — trust this workspace's .nexus MCP servers, hooks + allow rules
+- `/trust` — trust this repo: its hooks, MCP servers, allow rules + setup for each engine
 - `/connect` — connect an AI: local model · Claude (API) · any provider
 - `/context` — show token / context usage (opens in the side panel)
 - `/cost` — session cost at exact list prices (opens in the side panel)

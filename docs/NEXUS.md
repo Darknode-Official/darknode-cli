@@ -603,16 +603,38 @@ Trust is tied to the contents of `.nexus/mcp.json`, `.mcp.json`, `hooks.json`,
 pull, or an agent adding an MCP server), the repo is untrusted again until you
 review the change and run `/trust` once more.
 
-Claude Code starts the servers in a repo's `.mcp.json`, and in the `.mcp.json` of
-every folder above it, without asking when another program runs it. Nexus holds
-those back until you `/trust` the repo, on screen and with `--print`, and tells you
-which ones. Servers you added to Claude Code yourself keep working. In a script,
+Claude Code, Codex, opencode, Gemini and Aider each read setup files from the repo
+they run in, and those files can run commands: hooks, plugins, MCP servers, key
+helpers, slash commands with a shell line. Until you `/trust` the repo, Nexus leaves
+that setup out of every run: `--print`, the screen, `/agents`, resumed sessions and
+`nexus bg -- <engine>`. It says once what it held back. Your own servers, hooks and
+settings keep working, and no config file of yours is changed. In a script,
 `DARKNODE_TRUST_REPO=1` trusts the repo for that run.
 
-This covers `.mcp.json` only. In a repo you have not trusted, Claude Code still runs
-the hooks in its `.claude/settings.json`, and Codex and opencode still start the MCP
-servers in its `.codex/config.toml` and `opencode.json`. Gemini starts none until you
-trust the folder in Gemini itself.
+Trust covers those files too, in the repo and in the folders above it. If one is
+added or changed later, that engine's setup is held again until you run `/trust`.
+
+| Engine | How it is left out | Versions | What else that turns off |
+|--------|--------------------|----------|--------------------------|
+| Claude Code | `--setting-sources user` | 2.0.14 and newer | the repo's skills, commands, agents, rules and output styles; `CLAUDE.md` as Claude's own instructions |
+| Codex | the repo's folders marked untrusted with `-c projects=…` | 0.47.0 and newer | the repo's model, agents and command rules; on newer versions `AGENTS.md` |
+| opencode | `OPENCODE_DISABLE_PROJECT_CONFIG=1` | 1.1.50 to 1.17.9 | the repo's model, instructions, agents, commands, formatters and language servers |
+| Gemini | `GEMINI_CLI_TRUST_WORKSPACE=false` | 0.60.0 and newer | your own MCP servers and auto-approve (Gemini's rule); it won't answer `--print` while its folder trust is on |
+| Aider | it has no way | none | it isn't started in a repo with an `.aider.conf.yml` or `.env` |
+
+If the installed version isn't in that range, Nexus doesn't start the engine in a repo
+that has something to hold, and says why. opencode 1.17.10 and newer load a repo's
+plugins even with their switch on, and opencode updates itself.
+
+The repo's notes (`CLAUDE.md`, `AGENTS.md`) are still sent, as text marked as coming
+from an untrusted repo: up to 6,000 characters a file and 12,000 in all, without
+`@imports` or links that lead outside the repo. `nexus bg` sends them to Claude Code only.
+
+Limits:
+
+- `nexus bg` recognises an engine by its name. One started by a shell line or `npx` is not covered.
+- Trust covers the setup files, not every script a hook in them calls.
+- A conversation from before this protection still has the repo's text in its history.
 
 ### /audit — Tool Call Log
 
@@ -816,7 +838,7 @@ These are on by default. `/cheap` adds lossless savers; `/lean` adds output and 
 | `OLLAMA_TIMEOUT` | Model timeout in ms (default: 300000) |
 | `OLLAMA_NUM_CTX` | Local model context window in tokens (default: 16384; larger uses more memory) |
 | `DARKNODE_COMPACT_AT` | Compact cloud engines at this many tokens |
-| `DARKNODE_TRUST_REPO` | `1` trusts this repo's hooks, MCP servers and API settings |
+| `DARKNODE_TRUST_REPO` | `1` trusts this repo's hooks, MCP servers, API settings and its setup for each engine |
 | `DARKNODE_NO_DEFAULT_MCP` | Skip the bundled MCP servers |
 | `DARKNODE_NO_AUTOINSTALL` | Never pull a local model automatically |
 | `DARKNODE_OPERATOR` / `DARKNODE_TEAM` | Names recorded in the usage and audit logs |

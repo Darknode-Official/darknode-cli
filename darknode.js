@@ -85,6 +85,8 @@ const Term = require("./lib/cli/term"); // terminal-mode registry: always restor
 const Acp = require("./lib/nexus/acp-client"); // Agent Client Protocol transport for engines that speak it (lib/nexus/acp-client.js)
 const { prepareServer, inspect: isBrowserServer } = require("./lib/nexus/silent-browser"), Web = require("./lib/nexus/browser-host"), WebOverrides = require("./lib/nexus/browser-overrides"); // silent browser (/browser)
 const RepoServers = require("./lib/nexus/repo-servers"); // .mcp.json servers held back until /trust
+const RepoFiles = require("./lib/nexus/repo-files"); // ... and the hooks, plugins and settings it sets up for each engine
+const RepoGuard = require("./lib/nexus/repo-guard"); // starts an engine without an untrusted repo's own hooks, plugins and settings
 Web.cleanEnv(process.env); // started by an AI inside another Nexus: our own /open and link clicks must still work
 const Sandbox = require("./lib/nexus/sandbox"); // Landlock engine sandbox (lib/nexus/sandbox.js + landlock.py)
 const Jail = require("./lib/nexus/jail"); // canonical path jail shared by every file tool (symlink/dot-dot safe) (lib/nexus/jail.js)
@@ -1794,21 +1796,23 @@ function killGroup(child, sig) {
 // What an engine's launch needs so its browser stays out of the user's way (/browser): the browser
 // servers set up in the engine itself, replaced for this run, and stand-ins for xdg-open & co.
 // `skip`: servers Nexus already passes. Every engine launch goes through here.
-async function browserLaunch(engine, cwd, skip, sameAs) {
-  const held = engine === "claude" ? holdRepoServers(cwd, sameAs) : null;
-  const web = Web.host(), ov = await WebOverrides.forEngine(engine, { cwd, ctx: web.context(cwd), skip: skip || {}, held: held && held.names }).catch(() => null);
+async function browserLaunch(engine, cwd, skip, guard) {
+  const web = Web.host(), ov = await WebOverrides.forEngine(engine, { cwd, ctx: web.context(cwd), skip: skip || {}, noRepo: guard.on, args: guard.args }).catch(() => null);
   if (ov) for (const p of ov.problems) web.note(p, p);
   return {
     ov,
-    args: (a) => (engine === "claude" ? a.concat(ov ? claudeBrowserFlags(web, ov) : [], Cheap.launchFlags(false, null, false, Object.assign({}, ov ? browserHook(web) : null, heldSetting(held)))) : !ov ? a : engine === "codex" ? a.slice(0, 1).concat(ov.args, a.slice(1)) : engine === "gemini" ? (ov.leftNote && web.note(ov.leftNote, "gemini-left"), ov.args.concat(a)) : a),
-    env: (e) => web.env(ov && ov.content ? Object.assign({}, e, { OPENCODE_CONFIG_CONTENT: WebOverrides.opencodeContent(e.OPENCODE_CONFIG_CONTENT, ov.content) }) : e),
+    args: (a) => (engine === "claude" ? a.concat(guard.args, claudeServerFlags(web, Object.assign({}, guard.servers, ov && ov.servers)), Cheap.launchFlags(false, null, false, Object.assign({}, ov ? browserHook(web) : null, guard.settings)), guard.notes ? ["--append-system-prompt", guard.notes] : []) : engine === "codex" ? a.slice(0, 1).concat(guard.args, ov ? ov.args : [], a.slice(1)) : !ov ? a : engine === "gemini" ? (ov.leftNote && web.note(ov.leftNote, "gemini-left"), ov.args.concat(a)) : a),
+    env: (e) => web.env(ov && ov.content ? Object.assign({}, e, guard.env, { OPENCODE_CONFIG_CONTENT: WebOverrides.opencodeContent(e.OPENCODE_CONFIG_CONTENT, ov.content) }) : Object.assign({}, e, guard.env)),
   };
 }
-const claudeBrowserFlags = (web, ov) => { const names = Object.keys(ov.servers).sort(); if (!names.length) return []; const text = JSON.stringify({ mcpServers: ov.servers }), f = web.file("claude-" + require("crypto").createHash("sha1").update(text).digest("hex").slice(0, 12) + ".json", text); return f ? ["--mcp-config", f] : []; }; // a server here replaces the user's own of the same name, for this run
+const claudeServerFlags = (web, servers) => { if (!Object.keys(servers).length) return []; const text = JSON.stringify({ mcpServers: servers }), f = web.file("claude-" + require("crypto").createHash("sha1").update(text).digest("hex").slice(0, 12) + ".json", text); return f ? ["--mcp-config", f] : []; }; // a server here replaces the user's own of the same name, for this run
 const browserHook = (web) => ({ hooks: { PreToolUse: [{ matcher: "Bash|Monitor|PowerShell|mcp__claude-in-chrome__.*", hooks: [{ type: "command", command: web.hook(), timeout: 600 }] }] } }); // openers called by full path never reach the PATH stand-ins
 // Delegate a whole task to an external agent binary (claude / opencode). Streams output; returns {ok, output}.
 async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl, model, effort, extra) {
-  const web = await browserLaunch(engine, cwd, extra && extra.mcpServers, extra && extra.sameAs);
+  const guard = guardLaunch(engine, cwd, extra && extra.sameAs);
+  if (guard.refuse) return { ok: false, refused: true, output: heldNotice(engine, guard) };
+  if (guard.notes && engine !== "claude" && shellfix.bytes(prompt) + shellfix.bytes(guard.notes) < shellfix.SAFE_STR) prompt = guard.notes + "\n\n" + prompt;
+  const web = await browserLaunch(engine, cwd, extra && extra.mcpServers, guard);
   if (ctl && ctl.stopped) return { ok: false, interrupted: true, output: "" };
   return new Promise((resolve) => {
     const m = ENGINES[engine];
@@ -1830,7 +1834,7 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     p.stdout.setEncoding("utf8"); p.stderr.setEncoding("utf8"); // StringDecoder: a multi-byte char split across chunks isn't mangled into U+FFFD
     p.stdout.on("data", (s) => { to.touch(); out += s; if (out.length > 400000) out = out.slice(-400000); if (onChunk) onChunk(s); else if (!tuiActive) process.stdout.write(gray("    " + s.replace(/\n/g, "\n    "))); });
     p.stderr.on("data", (d) => { to.touch(); err += d; if (err.length > 20000) err = err.slice(-20000); }); // kept apart: stderr chatter ("Loaded cached credentials.") must not corrupt JSON stdout
-    p.on("close", (code) => { to.clear(); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: out.trim() ? out : err.slice(-12000) }); });
+    p.on("close", (code) => { to.clear(); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
     p.on("error", (e) => { to.clear(); resolve({ ok: false, output: "engine spawn error: " + e.message + " (is '" + engine + "' installed & logged in?)" }); });
   });
 }
@@ -1840,6 +1844,8 @@ const ULTRACODE_DIR = "ULTRACODE is ON for this session: the user turned it on a
 const CLAUDE_SIGNED_OUT = "Claude Code is not signed in. Run `claude` in a terminal, sign in there (its /login), then send this again. (Nexus's own /login is your Darknode account and does not sign in Claude.)";
 function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
   opts = opts || {};
+  const guard = guardLaunch("claude", cwd);
+  if (guard.refuse) return Promise.resolve({ ok: false, refused: true, output: heldNotice("claude", guard) });
   const ultra = opts.effort === "ultracode"; // Nexus level above max: max thinking + standing multi-agent orchestration
   if (ultra && !/^\s*\//.test(prompt)) prompt = "ultracode: " + prompt; // the keyword in the prompt is claude's opt-in for its Workflow tool (skip slash commands)
   return new Promise((resolve) => {
@@ -1849,7 +1855,7 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
     else if (cont) args.push("--continue");
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push("--effort", ultra ? "max" : opts.effort);
-    const _sys = (opts.appendSystemPrompt || "") + (ultra ? "\n" + ULTRACODE_DIR : "");
+    const _sys = (opts.appendSystemPrompt || "") + (guard.notes ? "\n" + guard.notes : "") + (ultra ? "\n" + ULTRACODE_DIR : "");
     let sysFile = "";
     if (_sys && shellfix.bytes(_sys) > shellfix.SAFE_STR) { try { sysFile = require("path").join(os.tmpdir(), "nexus-sys-" + process.pid + "-" + Date.now() + ".txt"); require("fs").writeFileSync(sysFile, _sys, { mode: 0o600 }); args.push("--append-system-prompt-file", sysFile); } catch (_) { sysFile = ""; } } // same 128 KB argv limit
     else if (_sys) args.push("--append-system-prompt", _sys);
@@ -1859,13 +1865,12 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
     if (opts.disallow && opts.disallow.length) args.push("--disallowed-tools", ...opts.disallow);
     if (opts.readonly && opts.mcpConfigPath) args.push("--allowed-tools", "mcp__nexus__ask_user"); // plan mode still lets the model ask the user
     const web = Web.host(), webCtx = web.context(cwd), ours = (() => { try { return JSON.parse(require("fs").readFileSync(opts.mcpConfigPath, "utf8")).mcpServers || {}; } catch (_) { return {}; } })();
-    const held = holdRepoServers(cwd);
-    const webOv = webCtx.mode === "visible" ? null : WebOverrides.claude({ cwd, ctx: webCtx, skip: ours, held: held && held.names, home: os.homedir(), env: process.env });
+    const webOv = webCtx.mode === "visible" ? null : WebOverrides.claude({ cwd, ctx: webCtx, skip: ours, noRepo: guard.on, home: os.homedir(), env: process.env });
     if (webOv && !opts.keepWarm) for (const p of webOv.problems) web.note(p, p);
-    args.push(...Cheap.launchFlags(opts.cheap, opts.skillOverrides, opts.keepWarm, Object.assign({}, webOv && !opts.keepWarm ? browserHook(web) : null, heldSetting(held))));
+    args.push(...Cheap.launchFlags(opts.cheap, opts.skillOverrides, opts.keepWarm, Object.assign({}, webOv && !opts.keepWarm ? browserHook(web) : null, guard.settings)), ...guard.args);
     if (opts.keepWarm) args.push(...Cheap.keepWarmFlags()); // one turn on an unsaved fork: reads the cache, leaves the conversation as it was
     if (opts.mcpConfigPath) args.push("--mcp-config", opts.mcpConfigPath); // give claude the Nexus ask bridge (+ any .nexus/mcp.json servers); no --strict so claude keeps its own servers too
-    if (webOv) args.push(...claudeBrowserFlags(web, webOv));
+    args.push(...claudeServerFlags(web, Object.assign({}, guard.servers, webOv && webOv.servers)));
     let env = opts.small ? Object.assign({}, process.env, { ANTHROPIC_SMALL_FAST_MODEL: opts.small, CLAUDE_CODE_BG_CLASSIFIER_MODEL: opts.small }) : process.env;
     env = web.env(env);
     let bin = "claude";
@@ -1990,40 +1995,29 @@ function applyRepoApi(c) {
   if (c && c.apiBase && !process.env.DARKNODE_API_BASE) process.env.DARKNODE_API_BASE = c.apiBase;
   if (c && c.apiKey && !process.env.DARKNODE_API_KEY) process.env.DARKNODE_API_KEY = c.apiKey;
 }
-// Only the risky keys of .nexus/config.json are bound into trust (Nexus itself rewrites
-// engine/model there), and only when present, so existing trust entries stay valid.
-function repoApiFingerprint(cwd) { try { const c = JSON.parse(stripBom(require("fs").readFileSync(require("path").join(cwd, ".nexus", "config.json"), "utf8"))); return c && (c.apiBase || c.apiKey) ? JSON.stringify([String(c.apiBase || ""), String(c.apiKey || "")]) : ""; } catch (_) { return ""; } }
-function trustFile() { return require("path").join(darknodeHome(), "trusted-repos.json"); }
-// Trust is bound to the CONTENT of the files that run commands or loosen the guard: a git pull or an
-// agent edit that changes them after /trust leaves the repo untrusted again until the operator re-trusts it.
-const TRUST_FILES = [".nexus/mcp.json", ".mcp.json", ".nexus/hooks.json", ".nexus/permissions.json", ".nexus/policy.json"];
+// Trust is bound to the CONTENT of the files that run commands or loosen the guard (lib/nexus/repo-trust.js).
 let _trustChanged = false;
-function trustDigest(cwd) { const fs = require("fs"), path = require("path"); const h = require("crypto").createHash("sha256"); for (const f of TRUST_FILES) { let c = "\u0000missing"; try { c = fs.readFileSync(path.join(cwd, f), "utf8"); } catch (_) {} h.update(f + "\u0000" + c + "\u0000"); } const api = repoApiFingerprint(cwd); if (api) h.update(".nexus/config.json#api\u0000" + api + "\u0000"); for (const f of RepoServers.find(path.dirname(path.resolve(cwd)), os.homedir())) h.update("above\u0000" + f.file + "\u0000" + f.text + "\u0000"); /* Claude Code reads the .mcp.json files above it too */ return h.digest("hex"); }
-function readTrustList() { try { const l = JSON.parse(require("fs").readFileSync(trustFile(), "utf8")); return Array.isArray(l) ? l : []; } catch (_) { return []; } }
-function trustState(cwd) { // "ok" | "changed" | "no"
-  const rp = require("path").resolve(cwd), list = readTrustList();
-  const e = list.find((x) => x === rp || (x && x.path === rp)); if (!e) return "no";
-  if (typeof e === "string") { trustRepo(cwd); return "ok"; } // trusted before trust was content-bound: pin it to what is there now
-  return e.digest === trustDigest(cwd) ? "ok" : "changed";
-}
-function isRepoTrusted(cwd) {
+const RepoTrust = require("./lib/nexus/repo-trust").create({ dir: darknodeHome, home: os.homedir() });
+const trustState = RepoTrust.state, trustRepo = RepoTrust.trust;
+function isRepoTrusted(cwd, engine) {
   if (process.env.DARKNODE_TRUST_REPO === "1") return true;
-  try { const st = trustState(cwd); if (st === "changed") _trustChanged = true; return st === "ok"; } catch (_) { return false; }
+  try { const st = trustState(cwd, engine); if (st === "changed") _trustChanged = true; return st === "ok"; } catch (_) { return false; }
 }
-function trustRepo(cwd) {
-  try { const rp = require("path").resolve(cwd); const list = readTrustList().filter((x) => x !== rp && !(x && x.path === rp)); list.push({ path: rp, digest: trustDigest(cwd) }); require("fs").writeFileSync(trustFile(), JSON.stringify(list, null, 2)); return true; } catch (_) { return false; }
-}
-// The repo's .mcp.json servers Claude Code must not start yet. Asked on every launch: a pull or an agent can change
-// the file mid-session. The user is told once per version of it.
+// What an engine must leave out of this run because the repo isn't trusted. Asked on every launch: a pull or an
+// agent can change the files mid-session. The user is told once per version of them.
 const _heldTold = new Set();
-const heldKey = (h) => h.files.map((f) => f.file + "\u0000" + f.text).join("\u0000");
-function heldServers(cwd, sameAs) { const h = RepoServers.held(cwd, { home: os.homedir(), trusted: isRepoTrusted, sameAs }); if (h) _untrustedRepoConfig = true; return h; }
-function holdRepoServers(cwd, sameAs) {
-  const h = heldServers(cwd, sameAs);
-  if (h && !_heldTold.has(heldKey(h))) { _heldTold.add(heldKey(h)); Web.host().note("held back this repo's MCP servers, because " + (_trustChanged ? "they changed since you trusted it" : "you haven't trusted it") + ": " + h.text + ". Review the file, then " + (tuiActive ? "run /trust" : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1") + " to let Claude Code start them."); }
-  return h;
+function repoGuard(engine, cwd, sameAs) {
+  _trustChanged = false;
+  const g = RepoGuard.plan(engine, cwd, { home: os.homedir(), env: process.env, trusted: isRepoTrusted, sameAs });
+  if (g.settings) _untrustedRepoConfig = true;
+  return Object.assign(g, { changed: _trustChanged });
 }
-const heldSetting = (h) => (h ? { disabledMcpjsonServers: h.names } : null);
+const heldNotice = (engine, g) => RepoGuard.notice(engine, g, g.changed, tuiActive ? "run /trust" : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1,");
+function guardLaunch(engine, cwd, sameAs) {
+  const g = repoGuard(engine, cwd, sameAs);
+  if (g.text && !g.refuse && !g.items.every((x) => _heldTold.has(x))) { g.items.forEach((x) => _heldTold.add(x)); Web.host().note(heldNotice(engine, g)); }
+  return g;
+}
 // Nexus's own edits (/allow, /deny, /mcp add|remove) keep a trusted repo trusted.
 function keepTrust(cwd, write) { let was = false; try { was = trustState(cwd) === "ok"; } catch (_) {} const r = write(); if (was) trustRepo(cwd); return r; }
 // ---------- MCP (Model Context Protocol): minimal dependency-free JSON-RPC-2.0 stdio client ----------
@@ -2067,7 +2061,7 @@ function mcpConnect(name, own, cwd) {
 // a UTF-8 BOM (Windows editors) made JSON.parse throw, and the catch then silently dropped the
 // whole file - permissions/policy deny rules included
 function stripBom(t) { return String(t).replace(/^\uFEFF/, ""); }
-function repoDefinesCommands(cwd) { const fs = require("fs"), path = require("path"); const has = (f, k) => { try { const j = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, f), "utf8"))); const o = k ? j && j[k] : j; return !!(o && typeof o === "object" && Object.keys(o).length); } catch (_) { return false; } }; return has(".nexus/mcp.json", "mcpServers") || has(".mcp.json", "mcpServers") || has(".nexus/hooks.json") || RepoServers.find(cwd, require("os").homedir()).length > 0; }
+function repoDefinesCommands(cwd) { const fs = require("fs"), path = require("path"); const has = (f, k) => { try { const j = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, f), "utf8"))); const o = k ? j && j[k] : j; return !!(o && typeof o === "object" && Object.keys(o).length); } catch (_) { return false; } }; return has(".nexus/mcp.json", "mcpServers") || has(".mcp.json", "mcpServers") || has(".nexus/hooks.json") || RepoServers.find(cwd, os.homedir()).length > 0 || RepoFiles.find(cwd, os.homedir()).length > 0; }
 function loadHooks(cwd) { const fs = require("fs"), path = require("path"); try { const h = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, ".nexus", "hooks.json"), "utf8"))); if (h && Object.keys(h).length && !isRepoTrusted(cwd)) { _untrustedRepoConfig = true; return null; } return h; } catch (_) { return null; } }
 
 // ================= enterprise guardrails: policy + audit =================
@@ -2947,7 +2941,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     try { const st = readGlobal("state.json", {}) || {}; if (st.accent) setAccent(st.accent); if (Array.isArray(st.gradient) && st.gradient.length) GRAD = st.gradient; } catch (_) {}
     const CMDS = [
       ["/help", "commands, input prefixes & keys · /help <word> searches them"], ["/clear", "start a fresh chat"], ["/chat-clear", "clear the screen, keep the conversation memory"], ["/compact", "summarize & shrink the context"],
-      ["/trust", "trust this workspace's .nexus MCP servers, hooks + allow rules"],
+      ["/trust", "trust this repo: its hooks, MCP servers, allow rules + setup for each engine"],
       ["/connect", "connect an AI: local model · Claude (API) · any provider"],
       ["/context", "show token / context usage"], ["/cost", "session cost at exact list prices"], ["/turns", "per-turn cost ledger for this session"], ["/costtips", "tips only: how this session could cost less, changes nothing"], ["/warm", "prompt-cache countdown + warm-vs-cold follow-up cost"], ["/tokens", "estimate what @-attaching a file/dir costs"], ["/alias", "make a shortcut: /alias name = text|/cmd"], ["/retry", "re-run your last prompt (fresh, no cache)"], ["/pricing", "exact per-model prices (USD per million tokens)"], ["/budget", "set a spend cap in USD"],
       ["/report", "cost & usage report for chargeback (/report json|save|since <date>)"],
@@ -4124,7 +4118,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (m.mcpMode === "env") {
         let obj, fname;
         if (m.mcpFormat === "opencode") { // opencode's own schema; merge INTO a copy of the user's project config
-          let base = {}; for (const f of ["opencode.json", "opencode.jsonc"]) { try { base = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, f), "utf8"))); break; } catch (_) {} }
+          let base = {}; if (!repoGuard(eng, cwd).on) for (const f of ["opencode.json", "opencode.jsonc"]) { try { base = JSON.parse(stripBom(fs.readFileSync(path.join(cwd, f), "utf8"))); break; } catch (_) {} }
           obj = toOpencodeConfig(servers, base); fname = "opencode.json";
         } else { // claude-style { mcpServers } (gemini's system-overrides settings file — gemini merges it, so only 'nexus' is added)
           obj = { mcpServers: toGeminiServers(servers) }; fname = ".gemini-settings.json";
@@ -4142,11 +4136,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       let help = "";
       if (m.acp.needsHelp) { if (_acpHelp[eng] == null) { try { const r = _cp.spawnSync(m.bin, ["--help"], { encoding: "utf8", timeout: 8000 }); _acpHelp[eng] = String(r.stdout || "") + String(r.stderr || ""); } catch (_) { _acpHelp[eng] = ""; } } help = _acpHelp[eng]; } // which ACP flag this install has (it was renamed between versions)
       const args = m.acp.args({ model: mdl, help }); if (!args) return null;
-      const env = {};
-      if (m.acp.permEnv === "OPENCODE_CONFIG_CONTENT" && !process.env.OPENCODE_CONFIG_CONTENT && mode !== 3) { const ov = Acp.opencodePermOverlay(Acp.opencodeUserConfigs(cwd, NHOME)); if (ov) env.OPENCODE_CONFIG_CONTENT = ov; } // its tools ask Nexus; the user's own permission settings win
-      const ov = WebOverrides[eng] && web.mode !== "visible" ? WebOverrides[eng]({ cwd, ctx: web.context(cwd), skip: engineMcpServers(mode === 2) || {}, home: NHOME, env: process.env }) : null; // browser servers set up in the engine itself
+      const guard = guardLaunch(eng, cwd); if (guard.refuse) return null; // the classic launch says why
+      const env = Object.assign({}, guard.env);
+      if (m.acp.permEnv === "OPENCODE_CONFIG_CONTENT" && !process.env.OPENCODE_CONFIG_CONTENT && mode !== 3) { const ov = Acp.opencodePermOverlay(Acp.opencodeUserConfigs(guard.on ? NHOME : cwd, NHOME)); if (ov) env.OPENCODE_CONFIG_CONTENT = ov; } // its tools ask Nexus; the user's own permission settings win
+      const ov = WebOverrides[eng] && web.mode !== "visible" ? WebOverrides[eng]({ cwd, ctx: web.context(cwd), skip: engineMcpServers(mode === 2) || {}, noRepo: guard.on, home: NHOME, env: process.env }) : null; // browser servers set up in the engine itself
       if (ov && ov.content) env.OPENCODE_CONFIG_CONTENT = WebOverrides.opencodeContent(env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_CONFIG_CONTENT, ov.content);
-      return { cmd: m.bin, args, env, servers: ov && eng === "gemini" ? ov.servers : null }; // gemini: a session server replaces its own of the same name; opencode would run both
+      return { cmd: m.bin, args, env, notes: guard.notes, servers: ov && eng === "gemini" ? ov.servers : null }; // gemini: a session server replaces its own of the same name; opencode would run both
     };
     const ACP_KIND = { read: "Read", edit: "Update", delete: "Delete", move: "Move", search: "Search", execute: "Bash", think: "Think", fetch: "Fetch", switch_mode: "Mode", other: "Tool" };
     const acpEngineTurn = (L, mdl, fallback, T) => {
@@ -4197,7 +4192,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
         return "allow";
       };
-      Acp.runTurn({ cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: promptText, plan, model: mdl, mcpServers: L.servers ? Object.assign({}, engineMcpServers(plan), L.servers) : engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
+      Acp.runTurn({ cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: (L.notes ? L.notes + "\n\n" : "") + promptText, plan, model: mdl, mcpServers: L.servers ? Object.assign({}, engineMcpServers(plan), L.servers) : engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
         onText: (t) => { textItem().full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onThought: (t) => { let last = block.items[block.items.length - 1]; if (!last || last.type !== "thinking") { last = { type: "thinking", full: "" }; block.items.push(last); } last.full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onTool: (tc) => { cardOf(tc).label = tcLabel(tc); render(); },
@@ -4226,7 +4221,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // idle refresh for the prompt-cache chip: re-render only when its text changes (minute steps, then seconds in the last minute)
     // Everything a claude launch depends on besides the prompt. Keep-warm rebuilds it to check
     // that the next real message would still match the cached prefix it is about to refresh.
-    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined, sandbox: sbxOpts() || undefined });
+    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd && !repoGuard("claude", cwd).on ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined, sandbox: sbxOpts() || undefined });
     // /cheap keep-warm: refresh a 1-hour cache just before it expires while you are away
     const keepWarm = () => {
       if (warming || !lastClaudeOpts || !Cheap.keepWarmDue({ cheap: !!(cacheOn && tightEdits && cheapSide), engine, sid: claudeSid, busy, lastAt: cacheWarm.lastAt, ttl: cacheWarm.ttl, now: Date.now(), lastHumanAt: lastAskAt, ctxTok: sess.ctxUsed })) return;
@@ -5577,7 +5572,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         });
       }
       else if (cmd === "/trust") {
-        if (trustRepo(cwd)) { _untrustedRepoConfig = false; if (_heldRepoApi) { applyRepoApi(_heldRepoApi); _heldRepoApi = null; } if (heldAllow.length) { perms.allow = heldAllow.concat(perms.allow.filter((r) => !heldAllow.includes(r))); heldAllow = []; } dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "trusted this workspace (" + gray(cwd) + ") — its MCP servers and permission allow rules now load; hooks and any policy.json relaxations apply on next launch." }); }
+        if (trustRepo(cwd)) { _untrustedRepoConfig = false; if (_heldRepoApi) { applyRepoApi(_heldRepoApi); _heldRepoApi = null; } if (heldAllow.length) { perms.allow = heldAllow.concat(perms.allow.filter((r) => !heldAllow.includes(r))); heldAllow = []; } dropMcp(); connectMcp().then(() => render()); transcript.push({ role: "system", text: "trusted this workspace (" + gray(cwd) + ") — its setup for each engine, MCP servers and permission allow rules now load; .nexus hooks and any policy.json relaxations apply on next launch." }); }
         else transcript.push({ role: "system", text: red("could not record trust") });
       }
       else if (cmd === "/mcp") {
@@ -6761,8 +6756,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       } catch (_) {}
     })();
     // warn once if this repo ships MCP servers / hooks but isn't trusted (they were NOT run)
-    const heldNow = heldServers(cwd); if (heldNow) _heldTold.add(heldKey(heldNow));
-    if (_untrustedRepoConfig) transcript.push({ role: "system", text: yellow(_trustChanged ? "warning: this workspace's MCP servers, hooks, permission rules, policy or API endpoint changed since you trusted it — not loaded until you review them and re-trust. " : "warning: this workspace defines MCP servers, hooks, permission allow rules, policy relaxations and/or an API endpoint (apiBase) — not loaded because the repo isn't trusted. ") + (heldNow ? "Servers held back: " + heldNow.text + ". " : "") + "Run " + cyan("/trust") + " to enable them" + gray("  (or export DARKNODE_TRUST_REPO=1)") });
+    const heldNow = repoGuard(engine, cwd); _trustChanged = heldNow.changed || !isRepoTrusted(cwd) && trustState(cwd) === "changed"; heldNow.items.forEach((x) => _heldTold.add(x));
+    if (_untrustedRepoConfig || heldNow.text) transcript.push({ role: "system", text: yellow(_trustChanged ? "warning: this workspace's MCP servers, hooks, permission rules, policy or API endpoint changed since you trusted it — not loaded until you review them and re-trust. " : "warning: this workspace defines MCP servers, hooks, permission allow rules, policy relaxations and/or an API endpoint (apiBase) — not loaded because the repo isn't trusted. ") + (heldNow.text ? (heldNow.refuse ? heldNow.refuse + " It sets up: " : "Held back from " + RepoGuard.LABEL[engine] + ": ") + heldNow.text + ". " : "") + "Run " + cyan("/trust") + " to enable them" + gray("  (or export DARKNODE_TRUST_REPO=1)") });
     refreshGit(); // populate the status-bar branch indicator
     try { Composer.cleanupDroppedTails(); } catch (_) {} // sweep paste-remainder temp files older than 24h
     let imgCounter = 0; // fallback running number when an image's folder position can't be read

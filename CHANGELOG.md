@@ -6,6 +6,15 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- A repo you haven't `/trust`ed can no longer run commands through the engine you use.
+  Its hooks, plugins, MCP servers, key helpers and commands for Claude Code, Codex,
+  opencode and Gemini are left out, on screen, with `--print`, in `/agents`, in resumed
+  sessions and in `nexus bg -- <engine>`. Your own setup keeps working. If those files
+  change after `/trust`, they are held again.
+- An engine version that can't leave a repo's setup out isn't started in such a repo:
+  opencode 1.17.10 and newer, Aider, and old versions of the others. Nexus says why.
+- The repo's `CLAUDE.md` or `AGENTS.md` still reaches the engine, as text marked untrusted.
+- Repos you trusted before that have such files ask for `/trust` again once.
 - Claude Code no longer starts the MCP servers in a repo's `.mcp.json` until you
   `/trust` that repo, on screen and with `--print`. Before, a cloned repo could run
   any command that way. Nexus names the servers it held back. Servers you added to
