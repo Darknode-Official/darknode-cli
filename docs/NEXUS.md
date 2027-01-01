@@ -583,8 +583,13 @@ Inside it, the AI and everything it starts:
 - can't use Unix sockets, so no `ssh-agent`, Docker, `systemctl --user`, D-Bus or tmux
 
 **Commits** work, also from a subfolder and from a git worktree. Pushing needs a login, so do
-it yourself afterwards. If the AI changed `.git/config` or a git hook so that git would start a
-program or push somewhere else, Nexus puts the old one back after the run and says so.
+it yourself afterwards.
+
+**Git settings are only partly protected.** If the AI changed the repo's own `.git/config` or a
+git hook so that git would start a program, Nexus tries to put the old one back after the run
+and says so. This isn't complete yet: some changes, including where git pushes to, are not
+noticed. After a run in a repo you don't trust, look at its git settings and hooks before you
+use git there.
 
 **Package caches.** Each run has its own, which is deleted at the end. A shared cache would
 carry code into your other projects. Packages are downloaded again in every run.
@@ -608,8 +613,8 @@ What it doesn't stop:
 - changes to the engines' own folders (`~/.claude`, `~/.codex` and so on) and the temp folder.
   A setting changed there also counts in later runs without the sandbox
 - changes to the project. A script it writes there runs outside the sandbox when you run it
-- a program the AI starts in a way that outlives the run. It stays in the sandbox, but Nexus
-  no longer checks what it does to `.git`
+- every change to git's settings (see above)
+- a program the AI starts in a way that outlives the run. It stays in the sandbox
 
 If one of your own hooks blocks the prompt, `nexus --print` exits with 1 and says so on
 stderr, with the hook's reason. Claude Code, Codex and Gemini exit with 0 by themselves.

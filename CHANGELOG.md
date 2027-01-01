@@ -7,7 +7,7 @@ All notable changes to Darknode / Nexus. Format loosely follows
 
 ### 2026-12-31
 - `nexus --print --sandbox`: the AI can commit from a subfolder and from a git worktree.
-  Git settings and hooks that would start a program are put back after the run.
+  Some changes to git settings and hooks are put back after the run. That isn't complete yet.
 - Each of those runs has its own package caches, deleted at the end, so nothing in them
   reaches your other projects. `cargo` and `go` can now fetch new packages inside.
 - They no longer get tokens for git hosts and clouds from your environment.
