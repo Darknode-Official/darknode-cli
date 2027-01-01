@@ -2,7 +2,7 @@
 // MCP audit (2026-10-30): JSON-RPC 2.0 / MCP stdio conformance of the two servers Nexus ships —
 // darknode-mcp (`darknode mcp`) and ask-mcp (the ask_user shim external engines spawn) — plus
 // the catalog. Each case here reproduced a real bug before its fix.
-const path = require("path"), os = require("os"), fs = require("fs"), cp = require("child_process"), net = require("net");
+const path = require("path"), os = require("os"), fs = require("fs"), cp = require("child_process");
 const { PassThrough } = require("stream");
 const M = require("../lib/nexus/darknode-mcp");
 const { MCP_CATALOG } = require("../lib/nexus/mcp-catalog");
@@ -90,11 +90,9 @@ function runAsk(input, env) {
     ok("the shim exits cleanly on stdin end", r.status === 0);
 
     // a real round trip through a bridge socket that never answers: closing stdin mid-call must not orphan the shim
-    const sock = path.join(os.tmpdir(), "nx-mcpa-" + process.pid + ".sock");
-    try { fs.unlinkSync(sock); } catch (_) {}
+    const P = require("../lib/nexus/local-port"), dir = P.privateDir("nexus-ask", fs.mkdtempSync(path.join(os.tmpdir(), "nx-mcpa-"))), sock = path.join(dir, "port");
     let got = "";
-    const srv = net.createServer((c) => { c.on("data", (d) => { got += d; }); c.on("error", () => {}); });
-    await new Promise((res) => srv.listen(sock, res));
+    const srv = P.listen(sock, () => (m) => { got += JSON.stringify(m); }, () => 65536);
     const k = cp.spawn(process.execPath, [ASK], { env: Object.assign({}, process.env, { NEXUS_ASK_SOCK: sock }), stdio: ["pipe", "pipe", "ignore"] }); kids.push(k);
     k.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask_user","arguments":{"question":"Q?"}}}\n');
     await new Promise((res) => { const t0 = Date.now(); const iv = setInterval(() => { if (got || Date.now() - t0 > 3000) { clearInterval(iv); res(); } }, 20); });
@@ -103,7 +101,7 @@ function runAsk(input, env) {
     k.stdin.end();
     const code = await Promise.race([exited, new Promise((res) => setTimeout(() => res("hung"), 3000))]);
     ok("closing stdin mid-call exits the shim (no orphan)", code === 0);
-    srv.close(); try { fs.unlinkSync(sock); } catch (_) {}
+    srv.close(); P.dropDir(dir);
   }
 
   group("catalog");

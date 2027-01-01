@@ -24,7 +24,7 @@ if(m.method==="initialize")r({protocolVersion:"1",capabilities:{tools:{}},server
 else if(m.method==="tools/list")r({tools:[{name:"new_page",description:"Open a page",inputSchema:{type:"object",properties:{url:{type:"string"}}}},{name:"take_screenshot",inputSchema:{type:"object",properties:{format:{type:"string"}}}}]});
 else if(m.method==="tools/call"&&process.env.NOCHROME)r({isError:true,content:[{type:"text",text:"Protocol error (Target.setDiscoverTargets): Target closed"}]});
 else if(m.method==="tools/call"){const p=m.params;if(!kid){kid=cp.spawn(process.execPath,["-e","setInterval(()=>{},1e3)"],{stdio:"ignore"});log({chrome:kid.pid})}log({call:p.name,args:p.arguments});if(p.arguments.url)url=p.arguments.url;
-r({content:p.name==="take_screenshot"?[{type:"image",mimeType:"image/png",data:Buffer.from("PNG").toString("base64")}]:[{type:"text",text:"## Pages\\n1: about:blank\\n2: A (title) ("+url+") [selected]"}]})}else r({})}});
+r({content:p.name==="take_screenshot"?[{type:"image",mimeType:"image/png",data:Buffer.from("89504e470d0a1a0a","hex").toString("base64")}]:[{type:"text",text:"## Pages\\n1: about:blank\\n2: A (title) ("+url+") [selected]"}]})}else r({})}});
 const bye=()=>{if(kid)kid.kill();process.exit(0)};process.stdin.on("end",bye);process.on("SIGTERM",bye);`);
 const fake = (...a) => ({ command: process.execPath, args: [srv].concat(a) });
 const logged = () => { try { return fs.readFileSync(srvLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch (_) { return []; } };
@@ -127,7 +127,7 @@ function client(spec, env) {
     await b.tool("new_page", { url: "https://b.example/" }); await until(() => /b\.example/.test(h.chip()));
     ok("two agents at once, each with its own browser", h.chip() === "Silent browser: b.example" && logged().filter((l) => l.chrome).length === 2 && !asked.length);
     ok("the site log has no query string and is private", h.log().map((l) => l.url).join() === "https://a.example/p,https://b.example/" && !/secret/.test(fs.readFileSync(h.logFile, "utf8")) && (win || (fs.statSync(h.logFile).mode & 0o77) === 0));
-    const sh = await h.show(); ok("/browser show: a picture of the page", fs.readFileSync(sh.file, "utf8") === "PNG" && sh.url === "https://b.example/" && (win || (fs.statSync(sh.file).mode & 0o77) === 0));
+    const sh = await h.show(); ok("/browser show: a picture of the page", fs.readFileSync(sh.file).toString("hex") === "89504e470d0a1a0a" && sh.url === "https://b.example/" && (win || (fs.statSync(sh.file).mode & 0o77) === 0));
     const chromes = logged().filter((l) => l.chrome).map((l) => l.chrome); ok("both are running", chromes.every(alive));
     ok("/browser stop closes them", h.stop() === 2 && await until(() => !chromes.some(alive)) && h.chip() === null);
     ok("a later call starts a new one by itself", /b\.example/.test((await b.tool("new_page", { url: "https://b.example/2" })).content[0].text));
