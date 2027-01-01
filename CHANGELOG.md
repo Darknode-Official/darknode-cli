@@ -6,8 +6,17 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- In the sandbox, on screen and with `--print`, git settings that start a program, hooks and
+  where git pushes to and pulls from are put back after every turn or run. This covers
+  repos inside the project, submodules and worktrees. Nexus says what it put back, and
+  keeps the replaced files in `~/.nexus/put-back`.
+- Programs the AI started in the sandbox end with the run, and can't signal Nexus or your
+  other programs (needs Linux 6.12; on an older one Nexus says that it isn't complete).
+- If Nexus is killed during a run, git's settings are still put back, at the latest before
+  the next start runs any git command.
+- Nexus's own git commands no longer run programs named in the settings of a repo you
+  haven't trusted, or of one the AI works on in the sandbox.
 - `nexus --print --sandbox`: the AI can commit from a subfolder and from a git worktree.
-  Some changes to git settings and hooks are put back after the run. That isn't complete yet.
 - Each of those runs has its own package caches, deleted at the end, so nothing in them
   reaches your other projects. `cargo` and `go` can now fetch new packages inside.
 - They no longer get tokens for git hosts and clouds from your environment.

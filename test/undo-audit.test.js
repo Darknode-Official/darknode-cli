@@ -7,9 +7,10 @@ const fs = require("fs"), os = require("os"), path = require("path"), cp = requi
 let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) pass++; else { fail++; console.log("  \x1b[31mFAIL\x1b[0m " + name); } };
 
+const Git = require("../lib/nexus/safe-git"); Git.when(() => false); // a trusted folder
 const src = fs.readFileSync(path.join(__dirname, "..", "darknode.js"), "utf8");
 const fnSrc = (name) => { const i = src.indexOf("function " + name + "("); if (i < 0) throw new Error("missing " + name); let d = 0, j = src.indexOf("{", i); for (let k = j; k < src.length; k++) { if (src[k] === "{") d++; else if (src[k] === "}" && --d === 0) return src.slice(i, k + 1); } throw new Error("unbalanced " + name); };
-const api = new Function("_cp", "require", "ensureNexusDir", ["nexusCheckpoint", "inSnapshotScope", "nexusRestore"].map(fnSrc).join("\n") + "\nreturn { nexusCheckpoint, nexusRestore, inSnapshotScope };")(cp, require, require("../lib/nexus/nexus-dir").ensureNexusDir);
+const api = new Function("Git", "os", "ensureDir", "rawTrees", "require", "ensureNexusDir", ["nexusCheckpoint", "inSnapshotScope", "nexusRestore"].map(fnSrc).join("\n") + "\nreturn { nexusCheckpoint, nexusRestore, inSnapshotScope };")(Git, os, (d) => { fs.mkdirSync(d, { recursive: true }); return d; }, () => [], require, require("../lib/nexus/nexus-dir").ensureNexusDir);
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nx-undo-")));
 const proj = path.join(root, "proj"), outside = path.join(root, "outside");
@@ -56,6 +57,19 @@ ok("no paths restores nothing (never a full-tree clobber)", api.nexusRestore(pro
 ok("outside a git repo nothing is in scope", !api.inSnapshotScope(outside, "cfg"));
 ok("/undo's note names the new reasons", /outside the repo or in a nested repo/.test(src));
 
+// A repo that isn't trusted: its filter doesn't run for a snapshot or an undo, and the file comes back as it was
+if (process.platform !== "win32") {
+  const HOME0 = process.env.HOME, d = path.join(root, "held"), ran = path.join(root, "ran"); process.env.HOME = path.join(root, "h"); fs.mkdirSync(d); fs.mkdirSync(process.env.HOME);
+  const held = new Function("Git", "os", "ensureDir", "require", "ensureNexusDir", src.match(/const rawTrees = .*/)[0] + "\n" + ["nexusCheckpoint", "inSnapshotScope", "nexusRestore"].map(fnSrc).join("\n") + "\nreturn { nexusCheckpoint, nexusRestore };")(Git, os, (x) => { fs.mkdirSync(x, { recursive: true }); return x; }, require, require("../lib/nexus/nexus-dir").ensureNexusDir);
+  git(["init", "-q"], d); fs.writeFileSync(path.join(d, ".gitattributes"), "*.x filter=up\n"); git(["config", "filter.up.clean", "echo ran >> '" + ran + "'; tr a-z A-Z"], d); git(["config", "filter.up.smudge", "echo ran >> '" + ran + "'; tr A-Z a-z"], d); git(["config", "core.fsmonitor", "echo ran >> '" + ran + "'; false"], d);
+  fs.writeFileSync(path.join(d, "a.x"), "Hello One\n"); Git.when(() => true);
+  const t1 = held.nexusCheckpoint(d); fs.writeFileSync(path.join(d, "a.x"), "changed\n"); const t2 = held.nexusCheckpoint(d);
+  ok("held: a snapshot is taken, and a second one sees the change", !!t1 && !!t2 && t1 !== t2);
+  ok("held: undo brings the file back as it was on disk", held.nexusRestore(d, t1, ["a.x"]) && fs.readFileSync(path.join(d, "a.x"), "utf8") === "Hello One\n");
+  Git.when(() => false); ok("held: also when the folder is trusted in between", held.nexusRestore(d, t2, ["a.x"]) && fs.readFileSync(path.join(d, "a.x"), "utf8") === "changed\n");
+  Git.when(() => true); held.nexusRestore(d, t1, ["a.x"]); fs.rmSync(ran, { force: true }); held.nexusCheckpoint(d); held.nexusRestore(d, t1, ["a.x"]); ok("held: none of the repo's programs ran for it", !fs.existsSync(ran)); ok("held: nothing was staged in the repo's own index", cp.execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files"], { cwd: d, encoding: "utf8" }) === "");
+  process.env.HOME = HOME0; Git.when(() => false);
+}
 fs.rmSync(root, { recursive: true, force: true });
 console.log("\n" + (fail ? "\x1b[31m" : "\x1b[32m") + pass + " passed, " + fail + " failed\x1b[0m  (undo)");
 process.exit(fail ? 1 : 0);

@@ -273,6 +273,7 @@ async function cveSearch(q) {
 }
 
 // ---------- GitHub (system git + token) ----------
+const Git = require("./lib/nexus/safe-git"); // Nexus's own git: starts nothing a repo that isn't trusted names in its settings
 function sh(args, opts) { return new Promise((res) => execFile("git", args, { maxBuffer: 1e7, ...opts }, (err, stdout, stderr) => res({ err, stdout, stderr }))); }
 const ghToken = () => process.env.DARKNODE_GH_TOKEN || process.env.GITHUB_TOKEN || "";
 const ghAuth = (url, t) => (t && /^https:\/\//i.test(url)) ? url.replace(/^https:\/\//i, "https://" + t + "@") : url;
@@ -836,6 +837,8 @@ function refuseActive(g) {
 function stdinIsPipeOrFile() { try { const s = require("fs").fstatSync(0); return s.isFIFO() || s.isFile(); } catch (_) { return false; } }
 async function cli(args) {
   const eng = process.env.DARKNODE_ENGAGEMENT, [cmd, ...rest] = args;
+  try { _recovered = GitGuard.recover(); } catch (_) {} // before any git command: a Nexus that was killed couldn't look at what its AI left in .git
+  for (const r of _recovered) console.error("  " + recoveredText(r));
   if (cmd === "authz") { process.exitCode = await require("./lib/governance/authz-cli").authzCommand(rest); return; }
   if (cmd === "verify") { process.exitCode = await require("./lib/governance/verify-cli").verifyCommand(rest, { red, green, yellow, cyan, gray, bold }); return; } // gathers proof; usable in engagement mode too
   if (cmd === "scanlog") { // the scan log (lib/governance/scan-log.js): every scan Darknode ran or refused; reads only
@@ -991,8 +994,8 @@ async function cliRun(args, gate) {
     // Release notes from git history, grouped by conventional-commit type.
     const range = rest.filter((a) => !a.startsWith("--"))[0];
     let rng = range;
-    if (!rng) { const t = await sh(["describe", "--tags", "--abbrev=0"]); const tag = (t.stdout || "").trim(); rng = tag ? tag + "..HEAD" : ""; }
-    const lg = await sh(["log", "--no-color", "--no-merges", "--pretty=%h%x09%s%x1f%b%x1e"].concat(rng ? [rng] : ["-40"])); // merge commits are not changes
+    if (!rng) { const t = await Git.later(["describe", "--tags", "--abbrev=0"], { cwd: process.cwd() }); const tag = (t.stdout || "").trim(); rng = tag ? tag + "..HEAD" : ""; }
+    const lg = await Git.later(["log", "--no-color", "--no-merges", "--pretty=%h%x09%s%x1f%b%x1e"].concat(rng ? [rng] : ["-40"]), { cwd: process.cwd() }); // merge commits are not changes
     if (lg.err) { console.log("  " + red("git log failed" + (rng ? " for " + rng : "") + ": " + String(lg.stderr || lg.err.message).trim().split("\n")[0])); return; }
     const commits = parseCommits(lg.stdout || "");
     if (rest.includes("--json")) console.log(JSON.stringify({ range: rng || "recent", commits }, null, 2));
@@ -1511,7 +1514,9 @@ async function aiCoder(argv) {
     const no = parts[0] === "serve" || (!parts.length && !printMode) ? "--sandbox is for one task: nexus --print --sandbox \"task\"" + (parts.length ? "" : ". On the screen, use /sandbox always") : (fence = Sandbox.demand(cwd)).why && "--sandbox can't hold this run, so it didn't start: " + fence.why;
     if (no) { console.error("  " + red(no)); process.exitCode = 2; return; }
     const run = fence.opts.run = SandboxRun.start({ cwd, write: nexusSettings.createStore().value.sandboxWrite, deny: Sandbox.HOME_DENY });
-    process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow("the AI changed this repo's .git so that git would start a program, or push somewhere else. Nexus put back: " + require("./lib/nexus/local-port").clean(back.join(", "), 400))); });
+    if (run.why) { console.error("  " + red("--sandbox can't hold this run, so it didn't start: " + run.why)); process.exitCode = 2; return; }
+    if (Sandbox.probe().abi < 6) console.error("  " + yellow(Sandbox.LOOSE));
+    process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow(GIT_CHANGED + GitGuard.say(back, back.kept))); });
     for (const [sig, n] of [["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => process.exit(n)); // so that the line above runs
   } else if (printMode && !isRepoTrusted(cwd)) { const pb = Sandbox.probe(); console.error("  " + yellow("this folder isn't trusted, and the AI can run any command here without asking. " + (pb.ok ? "--sandbox limits it." : "--sandbox would limit it, but not on this computer: " + pb.why))); }
   if (parts[0] === "serve") return nexusServe(parts.slice(1), { engine });
@@ -1800,10 +1805,7 @@ async function subrecon(domain, filter) {
 // child is its own group leader (spawned detached), process.kill(-pid) signals the
 // whole group so nothing is orphaned mid-turn. Falls back to the bare pid if the
 // group is already gone or on platforms without process groups (Windows).
-function killGroup(child, sig) {
-  if (!child || child.pid == null) return;
-  try { process.kill(-child.pid, sig); } catch (_) { try { child.kill(sig); } catch (_) {} }
-}
+const killGroup = (child, sig) => Sandbox.stop(child, sig); // one in the sandbox has a parent outside it, which ends all the rest
 
 // What an engine's launch needs so its browser stays out of the user's way (/browser): the browser
 // servers set up in the engine itself, replaced for this run, and stand-ins for xdg-open & co.
@@ -1838,10 +1840,9 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     args = web.args(args);
     let out = "";
     let spawnEnv = web.env((extra && extra.env) ? Object.assign({}, process.env, extra.env) : process.env); // e.g. $OPENCODE_CONFIG pointing at the Nexus ask bridge
-    const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null;
-    if (sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, sandbox)); if (sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; see = w.see; } // Landlock: no secrets, writes only where allowed
-    const p = _cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" }); // own process group so an interrupt kills the whole tree
-    if (sandbox && sandbox.run) sandbox.run.child = p;
+    const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null, watch = (p) => p;
+    if (sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, sandbox)); if (sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; see = w.see; watch = w.watch; } // Landlock: no secrets, writes only where allowed
+    const p = watch(_cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" })); // own process group so an interrupt kills the whole tree
     const to = idleWatchdog(() => killGroup(p, "SIGKILL"));
     let killed = false, err = "";
     if (ctl && ctl.kids) ctl.kids.push(() => { killed = true; killGroup(p, "SIGINT"); setTimeout(() => killGroup(p, "SIGKILL"), 1200); }); // ctrl+c kills this child and everything it spawned
@@ -1889,9 +1890,9 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
     let env = opts.small ? Object.assign({}, process.env, { ANTHROPIC_SMALL_FAST_MODEL: opts.small, CLAUDE_CODE_BG_CLASSIFIER_MODEL: opts.small }) : process.env;
     env = web.env(env);
     let bin = "claude";
-    const sandbox = Sandbox.screen(); let see = () => {};
-    if (sandbox) { const w = Sandbox.prepare(bin, args, env, Object.assign({ cwd }, sandbox)); bin = w.cmd; args.splice(0, args.length, ...w.args); env = w.env; see = w.see; } // Landlock: no secrets, writes only where allowed
-    const cp = _cp.spawn(bin, args, { cwd, env, detached: process.platform !== "win32" }); // own process group so an interrupt kills claude and its tool subprocesses
+    const sandbox = Sandbox.screen(); let see = () => {}, watch = (p) => p;
+    if (sandbox) { const w = Sandbox.prepare(bin, args, env, Object.assign({ cwd }, sandbox)); bin = w.cmd; args.splice(0, args.length, ...w.args); env = w.env; see = w.see; watch = w.watch; } // Landlock: no secrets, writes only where allowed
+    const cp = watch(_cp.spawn(bin, args, { cwd, env, detached: process.platform !== "win32" })); // own process group so an interrupt kills claude and its tool subprocesses
     const to = idleWatchdog(() => killGroup(cp, "SIGKILL"));
     try { cp.stdin.on("error", () => {}); cp.stdin.end(viaStdin ? prompt : undefined); } catch (_) {} // big prompt on stdin, else EOF so claude doesn't wait on stdin
     const dropSys = () => { if (sysFile) { try { require("fs").unlinkSync(sysFile); } catch (_) {} sysFile = ""; } };
@@ -1939,21 +1940,28 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
 // Safe, non-destructive git checkpoint (captures tracked + untracked into a tree
 // object using a temp index; never touches HEAD/index/history). /undo restores
 // tracked file contents to the snapshot and never deletes anything.
+const ensureDir = (d) => { require("fs").mkdirSync(d, { recursive: true, mode: 0o700 }); return d; };
+const rawTrees = (cwd) => { try { return require("fs").readFileSync(require("path").join(os.homedir(), ".nexus", "ckpt", require("crypto").createHash("sha256").update(require("path").resolve(cwd)).digest("hex").slice(0, 24) + ".raw"), "utf8").split("\n"); } catch (_) { return []; } };
 function nexusCheckpoint(cwd) {
   try {
     const path = require("path"), fs = require("fs");
-    _cp.execSync("git rev-parse --is-inside-work-tree", { cwd, stdio: "ignore" });
-    const idx = path.join(cwd, ".nexus", "ckpt.index");
+    Git.exec(["rev-parse", "--is-inside-work-tree"], { cwd, stdio: "ignore" });
+    // In a repo that isn't trusted the filters (git-lfs, git-crypt) don't run, so a snapshot has such files as they
+    // are on disk. It gets an index of its own, out of the AI's reach, and isn't seeded from the repo's: that one
+    // has them filtered. What was snapshotted so is restored so (rawTrees).
+    const raw = Git.held(cwd), own = raw ? path.join(ensureDir(path.join(os.homedir(), ".nexus", "ckpt")), require("crypto").createHash("sha256").update(path.resolve(cwd)).digest("hex").slice(0, 24)) : "", idx = raw ? own + ".index" : path.join(cwd, ".nexus", "ckpt.index");
     ensureNexusDir(cwd);
     // This runs synchronously on every message, so it must be cheap. The temp index is
     // KEPT between turns (seeded once from the repo's own index) so git's stat cache
     // skips unchanged files, and .nexus is excluded up front so a large session.json is
     // never hashed. Recreating the index each time rehashed the whole tree: ~1s per Enter.
-    if (!fs.existsSync(idx)) { try { const real = _cp.execSync("git rev-parse --git-path index", { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); fs.copyFileSync(path.resolve(cwd, real), idx); } catch (_) {} }
+    const filters = raw && Git.filters(cwd);
+    if (!fs.existsSync(idx) && !filters) { try { const real = Git.exec(["rev-parse", "--git-path", "index"], { cwd, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); fs.copyFileSync(path.resolve(cwd, real), idx); } catch (_) {} }
     const env = Object.assign({}, process.env, { GIT_INDEX_FILE: idx });
-    _cp.execSync("git add -A -- :/ \":(exclude).nexus\"", { cwd, env, stdio: "ignore" });
-    try { _cp.execSync("git rm -r --cached --ignore-unmatch --quiet .nexus", { cwd, env, stdio: "ignore" }); } catch (_) {} // never snapshot/restore Nexus's own state dir
-    const tree = _cp.execSync("git write-tree", { cwd, env, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+    Git.exec(["add", "-A", "--", ":/", ":(exclude).nexus"], { cwd, env, stdio: "ignore" });
+    try { Git.exec(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", ".nexus"], { cwd, env, stdio: "ignore" }); } catch (_) {} // never snapshot/restore Nexus's own state dir
+    const tree = Git.exec(["write-tree"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+    if (filters && tree) { const l = rawTrees(cwd); if (!l.includes(tree)) fs.writeFileSync(own + ".raw", l.concat(tree).slice(-500).join("\n"), { mode: 0o600 }); }
     return tree || null;
   } catch (_) { return null; }
 }
@@ -1961,7 +1969,7 @@ function nexusCheckpoint(cwd) {
 // (via a throwaway commit) so unrelated manual edits are never clobbered. Otherwise
 // full-tree restore (fallback). Returns true on success.
 // An internal throwaway commit still needs an author; fall back to one when git has none set.
-function gitIdEnv(cwd) { const e = process.env, id = { GIT_AUTHOR_NAME: "nexus", GIT_AUTHOR_EMAIL: "nexus@localhost", GIT_COMMITTER_NAME: "nexus", GIT_COMMITTER_EMAIL: "nexus@localhost" }; try { _cp.execSync("git var GIT_AUTHOR_IDENT", { cwd, stdio: "ignore" }); return e; } catch (_) { return Object.assign({}, e, id); } }
+function gitIdEnv(cwd) { const e = process.env, id = { GIT_AUTHOR_NAME: "nexus", GIT_AUTHOR_EMAIL: "nexus@localhost", GIT_COMMITTER_NAME: "nexus", GIT_COMMITTER_EMAIL: "nexus@localhost" }; try { Git.exec(["var", "GIT_AUTHOR_IDENT"], { cwd, stdio: "ignore" }); return e; } catch (_) { return Object.assign({}, e, id); } }
 function nexusRestore(cwd, tree, paths) {
   try {
     const path = require("path"), fs = require("fs");
@@ -1969,11 +1977,11 @@ function nexusRestore(cwd, tree, paths) {
     if (!tree) return false; // no snapshot: every path would read as "created" and be deleted
     const commit = tree; // files come straight from the snapshot tree: no commit, so it works without a git user.name/email
     const present = [], created = [];
-    for (const p of paths) { try { _cp.execFileSync("git", ["cat-file", "-e", commit + ":./" + p], { cwd, stdio: "ignore" }); present.push(p); } catch (_) { created.push(p); } }
+    for (const p of paths) { try { Git.exec(["cat-file", "-e", commit + ":./" + p], { cwd, stdio: "ignore" }); present.push(p); } catch (_) { created.push(p); } }
     // argv: these names come from the model's file writes, so "$(...)" in one must stay a name. restore --worktree
     // leaves the index alone (checkout <tree> -- also stages the files, so an /undo showed up as staged changes
     // and replaced what the user had staged); git before 2.23 has no restore, so fall back to checkout there.
-    if (present.length) { try { _cp.execFileSync("git", ["restore", "--source=" + commit, "--worktree", "--"].concat(present), { cwd, stdio: "ignore" }); } catch (_) { _cp.execFileSync("git", ["checkout", commit, "--"].concat(present), { cwd, stdio: "ignore" }); } }
+    if (present.length) { try { Git.exec(["restore", "--source=" + commit, "--worktree", "--"].concat(present), { cwd, held: rawTrees(cwd).includes(tree), stdio: "ignore" }); } catch (_) { Git.exec(["checkout", commit, "--"].concat(present), { cwd, held: rawTrees(cwd).includes(tree), stdio: "ignore" }); } }
     // A git-ignored file is never in a snapshot (git add -A skips it), so its absence does not mean the turn
     // created it: a pre-existing .env.local or config the turn edited would be deleted. Keep those and report them.
     const kept = [];
@@ -1981,7 +1989,7 @@ function nexusRestore(cwd, tree, paths) {
     // check-ignore errors on the first one, so nothing kept them: /undo deleted a file the turn had only edited.
     const outside = created.filter((p) => !inSnapshotScope(cwd, p)); kept.push(...outside);
     const inScope = created.filter((p) => !outside.includes(p));
-    if (inScope.length) { const r = _cp.spawnSync("git", ["check-ignore", "--"].concat(inScope), { cwd, encoding: "utf8" }); for (const l of String(r.stdout || "").split("\n")) if (l) kept.push(l); }
+    if (inScope.length) { const r = Git.run(["check-ignore", "--"].concat(inScope), { cwd, encoding: "utf8" }); for (const l of String(r.stdout || "").split("\n")) if (l) kept.push(l); }
     for (const p of created) { if (kept.includes(p)) continue; try { fs.rmSync(path.resolve(cwd, p), { force: true }); } catch (_) {} } // files the turn created → remove them on undo
     nexusRestore.kept = kept;
     return true;
@@ -1991,7 +1999,7 @@ function nexusRestore(cwd, tree, paths) {
 // tree and no folder between it and the repo root is a nested repository (those are added as a gitlink, not files).
 function inSnapshotScope(cwd, p) {
   const path = require("path"), fs = require("fs");
-  let top; try { top = _cp.execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch (_) { return false; }
+  let top; try { top = Git.exec(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch (_) { return false; }
   try { top = fs.realpathSync(top); } catch (_) {}
   let abs = path.resolve(cwd, p), dir = path.dirname(abs);
   try { dir = fs.realpathSync(dir); abs = path.join(dir, path.basename(abs)); } catch (_) {}
@@ -2014,12 +2022,21 @@ function applyRepoApi(c) {
 // Trust is bound to the CONTENT of the files that run commands or loosen the guard (lib/nexus/repo-trust.js).
 let _trustChanged = false;
 const PromptBlock = require("./lib/nexus/prompt-block");
+const GitGuard = require("./lib/nexus/git-guard"), GIT_CHANGED = "the AI changed a git folder so that git would start a program, or push or pull somewhere else. ";
+let _recovered = []; // what was put back at this start, for a Nexus that was killed while an AI was at work
+const recoveredText = (r) => yellow("Nexus was ended while an AI was working in " + require("./lib/nexus/local-port").clean(r.cwd || "a folder", 300) + ", and " + GIT_CHANGED) + GitGuard.say(r.back, r.kept);
 const RepoTrust = require("./lib/nexus/repo-trust").create({ dir: darknodeHome, home: os.homedir() });
-const trustState = RepoTrust.state, trustRepo = RepoTrust.trust;
+const trustState = RepoTrust.state, trustRepo = (d) => { _held.clear(); return RepoTrust.trust(d); };
 function isRepoTrusted(cwd, engine) {
   if (process.env.DARKNODE_TRUST_REPO === "1") return true;
   try { const st = trustState(cwd, engine); if (st === "changed") _trustChanged = true; return st === "ok"; } catch (_) { return false; }
 }
+const _held = new Map(); // folder -> [until, held]: git is asked about often, and the answer takes reading the files it is bound to
+Git.when((cwd) => {
+  if (Sandbox.on()) return true; if (process.env.DARKNODE_TRUST_REPO === "1") return false;
+  const c = _held.get(cwd); if (c && c[0] > Date.now()) return c[1];
+  let h = true; try { h = trustState(cwd) !== "ok"; } catch (_) {} _held.set(cwd, [Date.now() + 2000, h]); return h;
+});
 // What an engine must leave out of this run because the repo isn't trusted. Asked on every launch: a pull or an
 // agent can change the files mid-session. The user is told once per version of them.
 const _heldTold = new Set();
@@ -2132,18 +2149,26 @@ function runHooks(hooks, event, env, cwd) {
 // build an AbortSignal wired to a ctl's kill list (so ctrl+c aborts in-flight ollama requests)
 function ctlSignal(ctl) { if (!ctl || !ctl.kids) return undefined; const ac = new AbortController(); ctl.kids.push(() => { try { ac.abort(); } catch (_) {} }); return ac.signal; }
 // ---------- Parallel sub-agents: fan a list of independent tasks out across the current engine ----------
+// A file from an agent's copy of the project. A link stays a link: what it points to was never the agent's to
+// read, and a link that is already there is replaced, not followed out of the project.
+function bringOver(src, dst, root) {
+  const path = require("path"), fs = require("fs"), st = fs.lstatSync(src), top = fs.realpathSync(root); let up = path.dirname(dst); while (!fs.existsSync(up)) up = path.dirname(up);
+  if (!(fs.realpathSync(up) + path.sep).startsWith(top + path.sep) || (!st.isFile() && !st.isSymbolicLink())) return;
+  fs.mkdirSync(path.dirname(dst), { recursive: true }); let was = null; try { was = fs.lstatSync(dst); } catch (_) {} if (was && (was.isSymbolicLink() || st.isSymbolicLink())) fs.rmSync(dst, { force: true });
+  if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(src), dst); else fs.copyFileSync(src, dst);
+}
 async function runSubagents(engine, tasks, cwd, model, onProgress, ctl, pickModel, agentCtls) {
   const path = require("path"), fs = require("fs"), os = require("os");
   const results = new Array(tasks.length);
   // Isolate each concurrent agent in its own git worktree so parallel writers can't
   // corrupt each other; merge their changes back sequentially at the end.
   let baseCommit = null, isGit = false;
-  try { _cp.execSync("git rev-parse --is-inside-work-tree", { cwd, stdio: "ignore" }); isGit = true; } catch (_) {}
-  if (isGit) { try { const tree = nexusCheckpoint(cwd); if (tree) baseCommit = _cp.execSync("git commit-tree " + tree + " -m nexus-agents-base", { cwd, encoding: "utf8", env: gitIdEnv(cwd), stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) {} }
+  try { Git.exec(["rev-parse", "--is-inside-work-tree"], { cwd, stdio: "ignore" }); isGit = true; } catch (_) {}
+  if (isGit) { try { const tree = nexusCheckpoint(cwd); if (tree) baseCommit = Git.exec(["commit-tree", tree, "-m", "nexus-agents-base"], { cwd, encoding: "utf8", env: gitIdEnv(cwd), stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) {} }
   const useWt = !!(isGit && baseCommit);
   const worktrees = new Array(tasks.length).fill(null);
   const stamp = Date.now().toString(36);
-  const removeWt = (wt) => { try { _cp.execSync("git worktree remove --force " + JSON.stringify(wt), { cwd, stdio: "ignore" }); } catch (_) { try { fs.rmSync(wt, { recursive: true, force: true }); } catch (__) {} } };
+  const removeWt = (wt) => { try { Git.exec(["worktree", "remove", "--force", wt], { cwd, stdio: "ignore" }); } catch (_) { try { fs.rmSync(wt, { recursive: true, force: true }); } catch (__) {} } };
   const runOne = async (i) => {
     // Each agent may carry its own controller so it can be stopped individually;
     // link it to the shared controller so a global interrupt still cascades.
@@ -2152,7 +2177,7 @@ async function runSubagents(engine, tasks, cwd, model, onProgress, ctl, pickMode
     if ((ctl && ctl.stopped) || (actl && actl.stopped)) { results[i] = "(interrupted)"; if (onProgress) onProgress(i, "done", results[i]); return; }
     if (onProgress) onProgress(i, "run");
     let dir = cwd;
-    if (useWt) { const wt = path.join(os.tmpdir(), "nexus-agent-" + stamp + "-" + i); try { _cp.execSync("git worktree add --detach " + JSON.stringify(wt) + " " + baseCommit, { cwd, stdio: "ignore" }); worktrees[i] = dir = wt; } catch (_) { dir = cwd; } }
+    if (useWt) { const wt = path.join(os.tmpdir(), "nexus-agent-" + stamp + "-" + i); try { Git.exec(["worktree", "add", "--detach", wt, baseCommit], { cwd, stdio: "ignore" }); worktrees[i] = dir = wt; } catch (_) { dir = cwd; } }
     let out;
     try { if (engine === "ollama") { const r = await ollamaExec(model, tasks[i], "", dir, ctlSignal(actl)); out = (r.output || "").trim(); } else { const r = await runEngineTask(engine, tasks[i], dir, true, false, null, actl, pickModel ? pickModel(tasks[i]) : undefined, undefined, dir === cwd ? undefined : { sameAs: cwd }); out = (r.output || "").trim(); } }
     catch (e) { out = "error: " + e.message; }
@@ -2166,11 +2191,11 @@ async function runSubagents(engine, tasks, cwd, model, onProgress, ctl, pickMode
     if (useWt) {
       const claimed = new Map(), conflicts = [];
       for (let i = 0; i < tasks.length; i++) { const wt = worktrees[i]; if (!wt) continue;
-        try { const status = _cp.execSync("git -C " + JSON.stringify(wt) + " status --porcelain -uall", { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        try { const status = Git.exec(["-C", wt, "status", "--porcelain", "-uall"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
           for (const line of status.split("\n")) { if (!line.trim()) continue; const st = line.slice(0, 2); let p = line.slice(3); if (p.includes(" -> ")) { const old = p.split(" -> ")[0].replace(/^"|"$/g, ""); try { fs.rmSync(path.join(cwd, old), { force: true }); } catch (_) {} p = p.split(" -> ")[1]; } p = p.replace(/^"|"$/g, "");
             if (claimed.has(p)) { conflicts.push(p); continue; }
             claimed.set(p, i); const src = path.join(wt, p), dst = path.join(cwd, p);
-            try { if (/D/.test(st) && !fs.existsSync(src)) fs.rmSync(dst, { force: true }); else if (fs.existsSync(src)) { fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(src, dst); } } catch (_) {}
+            try { if (/D/.test(st) && !fs.existsSync(src)) fs.rmSync(dst, { force: true }); else bringOver(src, dst, cwd); } catch (_) {}
           }
         } catch (_) {}
       }
@@ -2794,7 +2819,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else transcript.push({ role: "system", text: "can't stop a single Claude sub-agent — press Esc to interrupt the whole turn" });
     }; // double-Esc (rewind) detector // mode: 0 normal, 1 auto-accept, 2 plan, 3 bypass (waives the destructive-command guard); scroll = lines up from bottom; menuSel = highlighted slash-menu row; mouseOn = capture the mouse (wheel scroll) vs. release it so the terminal can select/copy text
     let gitBranch = ""; // cached "branch" (+ "*" when the tree is dirty), shown in the status bar
-    const refreshGit = async () => { try { const b = await sh(["rev-parse", "--abbrev-ref", "HEAD"]); if (b.err) { gitBranch = ""; return; } const st = await sh(["status", "--porcelain"]); const next = (b.stdout || "").trim() + ((st.stdout || "").trim() ? "*" : ""); if (next !== gitBranch) { gitBranch = next; try { render(); } catch (_) {} } } catch (_) { gitBranch = ""; } };
+    const refreshGit = async () => { try { const b = await Git.later(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: process.cwd() }); if (b.err) { gitBranch = ""; return; } const st = await Git.later(["status", "--porcelain"], { cwd: process.cwd() }); const next = (b.stdout || "").trim() + ((st.stdout || "").trim() ? "*" : ""); if (next !== gitBranch) { gitBranch = next; try { render(); } catch (_) {} } } catch (_) { gitBranch = ""; } };
     // One-shot project pulse (last commit, commit count, tracked file count) for
     // the idle home screen. Lazy + memoized so it runs once, not every frame.
     let idleInfo = null, idleInfoBusy = false;
@@ -2802,9 +2827,9 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (idleInfo || idleInfoBusy) return; idleInfoBusy = true;
       (async () => {
         const info = {};
-        try { const l = await sh(["log", "-1", "--pretty=%s"], { cwd }); if (!l.err) { const s = (l.stdout || "").trim(); if (s) info.last = s; } } catch (_) {}
-        try { const c = await sh(["rev-list", "--count", "HEAD"], { cwd }); if (!c.err) { const n = parseInt((c.stdout || "").trim(), 10); if (n) info.commits = n; } } catch (_) {}
-        try { const f = await sh(["ls-files"], { cwd }); if (!f.err) info.files = (f.stdout || "").split("\n").filter(Boolean).length; } catch (_) {}
+        try { const l = await Git.later(["log", "-1", "--pretty=%s"], { cwd }); if (!l.err) { const s = (l.stdout || "").trim(); if (s) info.last = s; } } catch (_) {}
+        try { const c = await Git.later(["rev-list", "--count", "HEAD"], { cwd }); if (!c.err) { const n = parseInt((c.stdout || "").trim(), 10); if (n) info.commits = n; } } catch (_) {}
+        try { const f = await Git.later(["ls-files"], { cwd }); if (!f.err) info.files = (f.stdout || "").split("\n").filter(Boolean).length; } catch (_) {}
         idleInfo = info; try { render(); } catch (_) {}
       })();
     };
@@ -2839,7 +2864,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     let pendingLink = null; // an address an AI's command wanted to open; the user opens it with "o"
     const acpBroken = {}; // engine -> why: its ACP handshake failed this session, so it stays on the classic path
     const sbxWrite = () => (S.sandboxWrite || []).map((p) => SandboxRun.writable(p, NHOME, Sandbox.HOME_DENY).path).filter(Boolean); // for the user's own hooks
-    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: sbxWrite().concat(mode === 2 ? [] : [cwd]), started: onSandbox, blocked: onBlocked }); // extraWrite: sub-agents work in a copy that shares this project's .git
+    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: sbxWrite().concat(mode === 2 ? [] : [cwd]), project: cwd, started: onSandbox, blocked: onBlocked, changed: onGitChanged }); // extraWrite: sub-agents work in a copy that shares this project's .git
     const sbxNoted = new Set();
     const sbxNote = (key, text) => { // once a session
       if (sbxNoted.has(key)) return; sbxNoted.add(key);
@@ -2851,13 +2876,17 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       if (!sb) { if (w.why && sandboxMode === "always") sbxNote("why:" + w.why, yellow("sandbox unavailable: " + w.why) + gray(" — this engine runs unsandboxed. /sandbox off hides this note.")); return; } // auto falls back quietly where Landlock is missing (macOS, Windows); only an explicit "always" warns
       sbxNote("on:" + sb.reason + ":" + sb.writable, "sandbox on (" + sb.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (sb.writable ? ", and writes only this project, the temp dir and its own state." : ", and can't write this project.") + (sb.sockets ? "" : " It can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus.") + gray(" Network stays open. /sandbox to change."));
       if (engine === "codex" && !sb.writable) sbxNote("codex", yellow("Codex can't run commands in plan mode while the sandbox is on: ") + "its own sandbox doesn't start inside this one, and Codex doesn't say so. To allow them: leave plan mode (shift+tab)."); // mount() is refused under Landlock
+      if (sb.loose) sbxNote("loose", yellow("the sandbox is on, but not complete: " + sb.loose + "."));
+      if (sb.unguarded) sbxNote("unguarded", yellow("git's settings are not protected here: " + sb.unguarded + ". ") + "An AI could change them so that your next git command starts a program. Open Nexus in a project's folder.");
       if (sb.warn) sbxNote("warn", yellow("the sandbox is on, but not complete: " + sb.warn + ". The AI can still reach Docker, ssh-agent, gpg-agent, systemd and D-Bus, which act outside the sandbox."));
     };
+    let putBacks = 0; const onGitChanged = (back, kept) => sbxNote("git:" + ++putBacks, yellow(GIT_CHANGED) + GitGuard.say(back, kept));
     const onBlocked = (what) => {
       const steps = [mode === 2 ? "leave plan mode (shift+tab)" : "", _untrustedRepoConfig ? "run /trust if you trust this repo" : "", sandboxMode === "always" ? "set /sandbox auto" : ""].filter(Boolean);
       sbxNote("blocked:" + what, yellow("the sandbox blocked " + what + ".") + " It works outside the sandbox, so the AI can't use it here." + (steps.length ? " To allow it: " + steps.join(", and ") + "." : ""));
     };
     Sandbox.screen(sbxOpts);
+    for (const r of _recovered) transcript.push({ role: "system", text: recoveredText(r) });
     { const again = notSignedIn(); if (again) { transcript.push({ role: "system", text: again }); nexusLogout(); } } // said once
     if (settingsStore.corrupt) transcript.push({ role: "system", text: "your settings file (~/.nexus/settings.json) was unreadable, so Nexus started with defaults. The old file was kept as " + settingsStore.corrupt + " — fix it and copy it back to restore your settings." });
     // Signed in to Darknode: let the site owner's admin panel count this account as a Nexus user
@@ -3064,6 +3093,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // anchor just retries). Keeps diffs minimal instead of rewriting whole lines.
     const ASK_ENGINE_NOTE = "\nYou can ask the operator a question via the mcp__nexus__ask_user tool — it opens a real popup in the Nexus terminal and returns at once: end your turn after asking, and their answer arrives as the next message (pick-one: pass options; pick-many: options + multi:true; free-text: input:true). Use it ONLY when a decision is genuinely theirs (an ambiguous requirement, a destructive/irreversible choice, picking among approaches) — never for something you can decide or look up yourself.";
     const TIGHT_DIR = "Surgical edits (saves tokens, no quality loss): when editing, make the old/find text the SHORTEST span that is still unique — change only what differs; never reproduce a whole line, block or function just to alter a few characters, but keep enough surrounding context to stay unambiguous. Don't paste file contents or long command output back into your reply. When something fails, find the cause and change only that part: never send the same edit, script or command again with a few words different. Put a script longer than about 20 lines in a file and edit the file.";
+    const fencedJobs = new Set(); // started in the sandbox: what an AI started there ends with its turn
+    const endFenced = () => { const l = [...fencedJobs].filter((id) => (bgJobs.get(id) || {}).status === "running"); fencedJobs.clear(); for (const id of l) bgJobs.stop(id); if (l.length) transcript.push({ role: "system", text: "stopped " + l.join(", ") + ": in the sandbox nothing the AI starts keeps running after its turn. To keep a server running, start it yourself in a terminal." }); };
     const bgJobs = createBgJobs(); // long-running background commands (run_background/check_background)
     const fileGuard = makeFileState(); // stale-write guard: don't let a full overwrite clobber on-disk changes (persists across turns)
     const policyPrompt = () => { const pp = []; if (policy.protectedPaths && policy.protectedPaths.length) pp.push("Never create, edit, move or delete these protected paths: " + policy.protectedPaths.join(", ") + "."); if (policy.deniedCommands && policy.deniedCommands.length) pp.push("Never run commands matching: " + policy.deniedCommands.join(", ") + "."); if (policy.maxFilesPerTurn) pp.push("Change at most " + policy.maxFilesPerTurn + " file(s) per turn."); if (!policy.allowNetwork) pp.push("Do not make network requests."); return pp.length ? "\n\nSECURITY POLICY (enforced — follow exactly):\n- " + pp.join("\n- ") : ""; };
@@ -4222,7 +4253,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
         return "allow";
       };
-      Acp.runTurn({ cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: (L.notes ? L.notes + "\n\n" : "") + promptText, plan, model: mdl, mcpServers: L.servers ? Object.assign({}, engineMcpServers(plan), L.servers) : engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
+      Acp.runTurn({ spawnFn: (...a) => w.watch(_cp.spawn(...a)), cmd: w.cmd, args: w.args, env: w.env, cwd, prompt: (L.notes ? L.notes + "\n\n" : "") + promptText, plan, model: mdl, mcpServers: L.servers ? Object.assign({}, engineMcpServers(plan), L.servers) : engineMcpServers(plan) || undefined, version: VERSION, ctl, idle: idleWatchdog, jail: (p) => Jail.assertInJail(p, cwd), decide,
         onText: (t) => { textItem().full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onThought: (t) => { let last = block.items[block.items.length - 1]; if (!last || last.type !== "thinking") { last = { type: "thinking", full: "" }; block.items.push(last); } last.full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onTool: (tc) => { cardOf(tc).label = tcLabel(tc); render(); },
@@ -4402,7 +4433,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     };
     const onResize = () => { lastLines = null; if (!loading) render(); }; // geometry changed — force a full repaint
     let sizePoll = null; // re-reads the window size: a missed SIGWINCH otherwise leaves every row drawn for the old width, and the terminal wraps them
-    const cleanup = () => { if (cleaned) return; cleaned = true; tuiActive = false; try { saveChat(); } catch (_) {} /* notes since the last turn (settings, theme, rewinds) survive a resume */ if (tick) { clearInterval(tick); tick = null; } if (_rsT) { clearTimeout(_rsT); _rsT = null; } if (sizePoll) { clearInterval(sizePoll); sizePoll = null; } if (_drainT) { clearTimeout(_drainT); _drainT = null; } if (_escTimer) { clearTimeout(_escTimer); _escTimer = null; } if (compact.cur) { try { compact.cur.ctl.kill(); } catch (_) {} } if (ctl && ctl.kill) try { ctl.kill(); } catch (_) {} try { bgJobs.killAll(); } catch (_) {} try { if (dashServer) dashServer.close(); } catch (_) {} for (const s of mcpServers) { try { s.cp && s.cp.kill(); } catch (_) {} } try { askBridge && askBridge.close(); } catch (_) {} try { web.close(); } catch (_) {} try { process.stdin.setRawMode(false); } catch (_) {} process.stdin.pause(); process.stdin.removeAllListeners("data"); out.removeListener("resize", onResize); process.removeListener("exit", cleanup); process.removeListener("SIGINT", onSigint); process.removeListener("SIGTERM", onSigterm); process.removeListener("SIGHUP", onHup); process.removeListener("uncaughtException", onFatal); process.removeListener("unhandledRejection", onRejection); try { term.teardown(); } catch (_) {} };
+    const cleanup = () => { if (cleaned) return; cleaned = true; tuiActive = false; try { saveChat(); } catch (_) {} /* notes since the last turn (settings, theme, rewinds) survive a resume */ if (tick) { clearInterval(tick); tick = null; } if (_rsT) { clearTimeout(_rsT); _rsT = null; } if (sizePoll) { clearInterval(sizePoll); sizePoll = null; } if (_drainT) { clearTimeout(_drainT); _drainT = null; } if (_escTimer) { clearTimeout(_escTimer); _escTimer = null; } if (compact.cur) { try { compact.cur.ctl.kill(); } catch (_) {} } if (ctl && ctl.kill) try { ctl.kill(); } catch (_) {} try { bgJobs.killAll(); } catch (_) {} try { Sandbox.close(); } catch (_) {} try { if (dashServer) dashServer.close(); } catch (_) {} for (const s of mcpServers) { try { s.cp && s.cp.kill(); } catch (_) {} } try { askBridge && askBridge.close(); } catch (_) {} try { web.close(); } catch (_) {} try { process.stdin.setRawMode(false); } catch (_) {} process.stdin.pause(); process.stdin.removeAllListeners("data"); out.removeListener("resize", onResize); process.removeListener("exit", cleanup); process.removeListener("SIGINT", onSigint); process.removeListener("SIGTERM", onSigterm); process.removeListener("SIGHUP", onHup); process.removeListener("uncaughtException", onFatal); process.removeListener("unhandledRejection", onRejection); try { term.teardown(); } catch (_) {} };
     tuiActive = true;
     const onFatal = (e) => { const sig = e === "SIGINT" || e === "SIGTERM"; try { term.teardown(); } catch (_) {} try { cleanup(); } catch (_) {} if (e && e instanceof Error) { try { process.stderr.write("\nNexus exited on error: " + e.message + "\n"); } catch (_) {} } try { resolve(); } catch (_) {} if (sig) process.exit(0); };
     const onSigint = () => onFatal("SIGINT"), onSigterm = () => onFatal("SIGTERM");
@@ -4567,7 +4598,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         }
         const _realReply = block.items.some((i) => i.type === "text" && i.full && i.full.trim() && !/^\((interrupted|no output)\)$/.test(i.full.trim()));
         if (!(res && res.interrupted) && (_realReply || stat.files.size) && (stat.files.size || stat.cmds || +dt >= 20 || block.items.filter((i) => i.type === "tool").length >= 3)) maybeRecap(block, text, { files: [...stat.files], cmds: stat.cmds }); // nothing to recap from an empty or stopped turn: a model asked to recap nothing invents it
-        maybeAutoCompact(); maybeAutoTitle(); idleTitle(); render(); refreshGit();
+        endFenced(); maybeAutoCompact(); maybeAutoTitle(); idleTitle(); render(); refreshGit();
         if (engine === "claude" && cacheOn && tightEdits && cheapSide) Cheap.refreshUse(NHOME).catch(() => {}); // keeps the unused-skill list current (at most daily); it only ran when /cheap was typed
         if (nextQueue.length && !busy && !compact.on) scheduleDrain(300);
       };
@@ -4816,7 +4847,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               else if (name === "multi_edit" || name === "multiedit") { const fp = path.resolve(cwd, a.path); if (fs.existsSync(fp) && !fileGuard.hasSeen(fp)) throw new Error(unreadEditError(a.path)); const _rd = readEditable(fp, a.path), t = _rd.error ? null : _rd.text; if (t == null) result = { error: _rd.error }; else { const edits = (a.edits || a.changes || []).map((e) => ({ find: e.find || e.old || e.search, replace: e.replace == null ? (e.new == null ? "" : e.new) : e.replace, replaceAll: e.replace_all || e.replaceAll })); const r = applyEditsFlexible(t, edits); if (!r.ok) result = { error: r.error }; else { const sec = policy.blockSecrets ? scanSecrets(edits.map((e) => String(e.replace == null ? "" : e.replace)).join("\n")) : []; /* only the NEW text — a secret-shaped value already in the file is not introduced by this edit */ if (sec.length) { result = { error: "BLOCKED by policy: edit would introduce " + sec.join(", ") }; blocked = true; } else if (r.content === t) { result = { ok: true, note: "no change — every edit was a no-op, nothing was written" }; } else { fs.writeFileSync(fp, r.content); delete readCache[fp]; fileGuard.recordWrite(fp, r.content); invalidateRepoMap(); result = Object.assign({ ok: true, edits: r.applied.length, flexible: r.applied.filter((x) => x.mode === "flexible").length }, changedRegion(t, r.content, 16) || {}); } } } }
               else if (name === "apply_patch" || name === "patch") { const diff = a.patch || a.diff || a.content || a.input || ""; const filesP = parsePatch(diff); if (!filesP.length) result = { error: "no hunks parsed from the patch (need a unified diff with @@ hunks, or a *** Begin Patch envelope)" }; else { let failed = null; const planW = []; for (const f of filesP) { if (!f.file) { failed = "a hunk had no target file (need --- a/path / +++ b/path headers)"; break; } const rp = path.resolve(cwd, f.file); const rel = path.relative(cwd, rp); if (rel.startsWith("..") || path.isAbsolute(rel) || !Jail.resolveInJail(f.file, cwd).inside) { failed = f.file + ": path escapes the workspace"; break; } const pc = policyCheck(policy, { type: "edit", path: f.file }); if (!pc.allow) { failed = f.file + ": blocked by policy — " + pc.reason; break; } if (f.op === "delete" || f.op === "move") { failed = f.file + ": the patch " + (f.op === "delete" ? "deletes this file" : "moves it to " + f.to) + " - apply_patch only edits and creates files; use " + (f.op === "delete" ? "delete{path}" : "move{from,to} first, then patch the new path") + " (nothing was applied)"; break; } let cont = ""; if (fs.existsSync(rp)) { if (f.op !== "add" && !fileGuard.hasSeen(rp)) { failed = f.file + ": " + unreadEditError(f.file); break; } const _rd = readEditable(rp, f.file); if (_rd.error) { failed = f.file + ": " + _rd.error; break; } cont = _rd.text; } const ap = f.op === "add" ? (cont ? { ok: false, error: "already exists, but the patch creates it as a new file (*** Add File or --- /dev/null) - send update hunks instead" } : { ok: true, content: f.hunks.length ? f.hunks[0].after.join("\n") + (f.hunks[0].noEol ? "" : "\n") : "" }) : applyHunks(cont, f.hunks); if (!ap.ok) { failed = f.file + ": " + ap.error; break; } if (policy.blockSecrets) { const added = f.hunks.map((h) => { const had = new Set(h.before); return h.after.filter((l) => !had.has(l)).join("\n"); }).join("\n"); const _ps = scanSecrets(added); if (_ps.length) { failed = f.file + ": patch would introduce " + _ps.join(", "); break; } } /* only ADDED lines — an existing secret-shaped value is not introduced by this patch */ planW.push({ rp, file: f.file, content: ap.content, before: cont }); } if (failed) { result = { error: failed }; if (/blocked by policy|secret/.test(failed)) { blocked = true; } } else { for (const p of planW) { fs.mkdirSync(path.dirname(p.rp), { recursive: true }); fs.writeFileSync(p.rp, p.content); delete readCache[p.rp]; fileGuard.recordWrite(p.rp, p.content); stat.files.add(base(p.file)); const rr = relOf(p.file); if (rr) stat.paths.add(rr); } invalidateRepoMap(); result = { ok: true, files: planW.map((p) => p.file) }; if (planW.length === 1) Object.assign(result, changedRegion(planW[0].before, planW[0].content, 16) || {}); else { result.changed = {}; for (const p of planW) { const cr = changedRegion(p.before, p.content); if (cr) result.changed[p.file] = "lines " + cr.lines; } } } } }
               else if (name === "run_command") { const r = await coderShell(a.command, cwd, { ctl, timeoutMs: (require("./lib/nexus/wait-for").parseSecs(a.timeout_s) * 1000) || undefined, onData: (d) => Tail.pushTail(card.live || Object.defineProperty(card, "live", { value: Tail.createTail(), configurable: true }).live, d) /* non-enumerable: never written to session.json */ }); delete card.live; const _out = compactOutput(r.output, lean ? 2000 : (trimOutput ? 4000 : 1e9)); const _d = diagnose(_out, r.code, a.command); result = { code: r.code, output: _out + diagAnnotate(_d) }; if (_d) result.diagnosis = _d.category; }
-              else if (name === "run_background") { let held; if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else if ((held = await Web.host().check(a.command)).deny) result = { error: held.deny }; else { const win = process.platform === "win32", w = Sandbox.prepare(win ? "cmd" : "sh", [win ? "/c" : "-c", a.command], Web.host().env(), Object.assign({ cwd }, sbxOpts() || { setting: "off" })); const p = _cp.spawn(w.cmd, w.args, { cwd, env: w.env, detached: !win }); const id = bgJobs.start(a.command, p, Date.now()); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.stderr && p.stderr.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
+              else if (name === "run_background") { let held; if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else if ((held = await Web.host().check(a.command)).deny) result = { error: held.deny }; else { const win = process.platform === "win32", w = Sandbox.prepare(win ? "cmd" : "sh", [win ? "/c" : "-c", a.command], Web.host().env(), Object.assign({ cwd }, sbxOpts() || { setting: "off" })); const p = w.watch(_cp.spawn(w.cmd, w.args, { cwd, env: w.env, detached: !win })); const id = bgJobs.start(a.command, p, Date.now()); if (w.sandbox) fencedJobs.add(id); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.stderr && p.stderr.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
               else if (name === "check_background") { if (a.id || a.job) { a.id = a.id || a.job; const j = bgJobs.get(a.id); if (!j) result = { error: "no such job " + a.id + bgJobs.known() }; else if (a.full) { result = { id: j.id, status: j.status, code: j.code, output: compactOutput(collapseRepeats(bgJobs.tail(a.id, 6000)).text, 4000) }; bgJobs.readNew(a.id); } else {
                 // only what the agent hasn't seen yet — re-sending the same tail on every poll is pure waste
                 const nw = bgJobs.readNew(a.id); const txt = compactOutput(collapseRepeats(nw.text).text, 4000);
@@ -5020,7 +5051,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       block.items.push(card); startTick(); render();
       (async () => {
         let diff = ""; let src = "working tree";
-        try { let d = await sh(["diff", "--no-color"]); diff = (d.stdout || "").trim(); if (!diff) { d = await sh(["diff", "--cached", "--no-color"]); diff = (d.stdout || "").trim(); src = "staged"; } if (!diff) { d = await sh(["show", "--no-color", "--format=", "HEAD"]); diff = (d.stdout || "").trim(); src = "last commit"; } } catch (_) {}
+        try { let d = await Git.later(["diff", "--no-color"], { cwd: process.cwd() }); diff = (d.stdout || "").trim(); if (!diff) { d = await Git.later(["diff", "--cached", "--no-color"], { cwd: process.cwd() }); diff = (d.stdout || "").trim(); src = "staged"; } if (!diff) { d = await Git.later(["show", "--no-color", "--format=", "HEAD"], { cwd: process.cwd() }); diff = (d.stdout || "").trim(); src = "last commit"; } } catch (_) {}
         if (!diff) { card.status = "err"; card.end = Date.now(); ensureText(block).full = "nothing to review — no working, staged, or last-commit changes found (make some edits first)"; busy = false; ctl = null; render(); return; }
         const prompt = buildReviewPrompt(diff);
         let out; try { if (re === "ollama") { const mdl = pickCoderModel(await ollamaTags()); out = await ollamaChat(mdl, [{ role: "user", content: prompt }], undefined, aSignal(ctl)); } else { out = (await runEngineTask(re, prompt, cwd, false, false, null, ctl)).output; } } catch (e) { out = "error: " + e.message; }
@@ -5047,7 +5078,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       const t0 = Date.now(), out0 = sess.outTok; scroll = 0; busy = true; busyStart = Date.now(); busyWord = "Reviewing"; ctl = makeCtl(); const mainCtl = ctl;
       if (o.note) block.items.push({ type: "text", full: o.note + "\n", shown: 0 });
       startTick(); render();
-      const io = { run: (cmd, args) => new Promise((res) => _cp.execFile(cmd, args, { cwd, maxBuffer: 5e7 }, (err, stdout) => res({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || "") }))),
+      const io = { run: (cmd, args) => new Promise((res) => (cmd === "git" ? (a, o, done) => Git.later(a, o).then((x) => done(x.err, x.stdout)) : (a, o, done) => _cp.execFile(cmd, a, o, done))(args, { cwd, env: Git.calm(cwd), maxBuffer: 5e7 }, (err, stdout) => res({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || "") }))),
         exists: (p) => fs.existsSync(path.resolve(cwd, p)), read: (p) => { try { const f = path.resolve(cwd, p); return fs.statSync(f).isFile() ? fs.readFileSync(f, "utf8") : null; } catch (_) { return null; } } };
       let mdlP = null; const reModel = async () => { if (re === "ollama") return mdlP || (mdlP = (sess.model && sess.model !== engine && engine === "ollama") ? Promise.resolve(sess.model) : ollamaTags().then(pickCoderModel)); return re === engine && sess.model && sess.model !== engine ? sess.model : undefined; };
       // one agent = one read-only engine call, shown live in the Agents panel and stoppable on its own
@@ -5088,7 +5119,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         if (o.comment && tg.kind === "pr") {
           if (!rk.shown.length) return done(report + "\n\n" + gray("Nothing to post to the pull request."));
           const payload = JSON.stringify(CR.buildPrReview(rk.shown, tg.diff, tg.head));
-          const r = await new Promise((res) => { const p = _cp.execFile("gh", ["api", "--method", "POST", "repos/{owner}/{repo}/pulls/" + tg.pr + "/reviews", "--input", "-"], { cwd }, (err, so, se) => res({ ok: !err, msg: String(se || so || (err && err.message) || "") })); p.stdin.end(payload); });
+          const r = await new Promise((res) => { const p = _cp.execFile("gh", ["api", "--method", "POST", "repos/{owner}/{repo}/pulls/" + tg.pr + "/reviews", "--input", "-"], { cwd, env: Git.calm(cwd) }, (err, so, se) => res({ ok: !err, msg: String(se || so || (err && err.message) || "") })); p.stdin.end(payload); });
           return done(report + "\n\n" + (r.ok ? green("Posted the findings to pull request #" + tg.pr + " as a review.") : red("Could not post to pull request #" + tg.pr + ": ") + oneline(r.msg, 200)));
         }
         done(report);
@@ -5207,7 +5238,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     };
     // /commit — write an AI commit message for the working diff and commit
     const commitChanges = () => {
-      let diff = ""; try { _cp.execSync("git add -A", { cwd, stdio: "ignore" }); diff = _cp.execSync("git diff --cached", { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }); } catch (_) { transcript.push({ role: "system", text: "/commit needs a git repo" }); render(); return; }
+      if (Git.held(cwd)) { let runs = []; try { runs = Git.onCommit(cwd); } catch (_) {} if (runs.length) { transcript.push({ role: "system", text: yellow("not committed: ") + "a commit here runs " + require("./lib/nexus/local-port").clean(runs.join(", "), 300) + ", and Nexus starts no programs of a repo " + (Sandbox.on() ? "while the sandbox is on" : "that isn't trusted") + ". Commit in your own terminal, or " + (isRepoTrusted(cwd) ? "set /sandbox auto" : "run /trust if you trust this repo") + " and try again." }); render(); return; } }
+      let diff = ""; try { Git.exec(["add", "-A"], { cwd, stdio: "ignore" }); diff = Git.exec(["diff", "--cached"], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }); } catch (_) { transcript.push({ role: "system", text: "/commit needs a git repo" }); render(); return; }
       if (!diff.trim()) { transcript.push({ role: "system", text: "nothing to commit" }); render(); return; }
       transcript.push({ role: "user", text: "/commit" });
       const block = { role: "nexus", items: [] }; transcript.push(block);
@@ -5219,17 +5251,17 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         msg = (msg || "").replace(/```[a-z]*\n?|```/g, "").trim().split("\n").slice(0, 8).join("\n").trim() || "chore: update";
         card.status = "ok"; card.end = Date.now();
         // argv, never a shell string: the message is model output, and "$(...)" or backticks in it must stay text
-        let done = false, why = ""; try { const subj = msg.split("\n")[0], body = msg.split("\n").slice(1).join("\n").trim(); _cp.execFileSync("git", ["commit", "-m", subj].concat(body ? ["-m", body] : []), { cwd, stdio: ["ignore", "ignore", "pipe"] }); done = true; } catch (e) { const gl = String((e && e.stderr) || "").trim().split("\n").filter(Boolean), fe = gl.filter((l) => /^(fatal|error):/.test(l)); why = (fe.length ? fe : gl.slice(-3)).join("\n") + (/identity|auto-detect email/i.test(gl.join(" ")) ? "\n(set it once with: git config --global user.name \"Your Name\" and user.email you@example.com)" : ""); }
+        let done = false, why = ""; try { const subj = msg.split("\n")[0], body = msg.split("\n").slice(1).join("\n").trim(); Git.exec(["commit", "-m", subj].concat(body ? ["-m", body] : []), { cwd, stdio: ["ignore", "ignore", "pipe"] }); done = true; } catch (e) { const gl = String((e && e.stderr) || "").trim().split("\n").filter(Boolean), fe = gl.filter((l) => /^(fatal|error):/.test(l)); why = (fe.length ? fe : gl.slice(-3)).join("\n") + (/identity|auto-detect email/i.test(gl.join(" ")) ? "\n(set it once with: git config --global user.name \"Your Name\" and user.email you@example.com)" : ""); }
         ensureText(block).full = (done ? "committed:\n\n" : "generated message (commit failed — commit manually):\n\n") + msg + (why ? "\n\ngit said: " + why : "");
         busy = false; ctl = null; try { saveSession(); } catch (_) {} render();
       })();
     };
     const openPr = () => {
       let branch = "", diff = "", base = "main";
-      try { branch = _cp.execSync("git rev-parse --abbrev-ref HEAD", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) { transcript.push({ role: "system", text: "/pr needs a git repo" }); render(); return; }
-      try { base = (_cp.execSync("git remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p'", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()) || "main"; } catch (_) {}
-      try { diff = _cp.execFileSync("git", ["-c", "color.ui=never", "diff", base + "...HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {}
-      if (!diff.trim()) { try { diff = _cp.execSync("git -c color.ui=never diff HEAD", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} }
+      try { branch = Git.exec(["rev-parse", "--abbrev-ref", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) { transcript.push({ role: "system", text: "/pr needs a git repo" }); render(); return; }
+      try { base = Git.held(cwd) ? Git.exec(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim() : (/HEAD branch: (\S+)/.exec(Git.exec(["remote", "show", "origin"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) || [])[1] || "main"; } catch (_) {}
+      try { diff = Git.exec(["-c", "color.ui=never", "diff", base + "...HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {}
+      if (!diff.trim()) { try { diff = Git.exec(["-c", "color.ui=never", "diff", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} }
       if (!diff.trim()) { transcript.push({ role: "system", text: "no changes to open a PR for — commit or make changes first" }); render(); return; }
       transcript.push({ role: "user", text: "/pr" });
       const block = { role: "nexus", items: [] }; transcript.push(block);
@@ -5243,13 +5275,15 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const body = msg.split("\n").slice(1).join("\n").trim();
         card.status = "ok"; card.end = Date.now();
         let out = "", opened = false;
-        if (hasBin("gh")) {
+        const held = Git.held(cwd); // gh pushes with git, and that runs the repo's hooks
+        if (held) out = Sandbox.on() ? "the sandbox is on" : "this folder isn't trusted";
+        else if (hasBin("gh")) {
           try { const r = _cp.spawnSync("gh", ["pr", "create", "--title", title, "--body", body || title], { cwd, encoding: "utf8" }); if (r.error) throw r.error; out = ((r.stdout || "") + (r.stderr || "")).trim(); opened = r.status === 0 && /https?:\/\//.test(out); } /* argv, not a shell: title/body are model output */
           catch (e) { out = ((e.stdout || "") + (e.stderr || "") || e.message || "").toString().trim(); }
         }
         ensureText(block).full = opened
           ? "pull request opened:\n" + out
-          : (hasBin("gh") ? "gh couldn't open the PR (" + out.slice(0, 200) + ") — title & body below:\n\n" : "gh CLI not installed — PR title & body (create it manually):\n\n") + title + "\n\n" + body;
+          : (held ? "not opened from here, because " + out + " and gh would run this repo's hooks. Title & body for your own terminal:\n\n" : hasBin("gh") ? "gh couldn't open the PR (" + out.slice(0, 200) + ") — title & body below:\n\n" : "gh CLI not installed — PR title & body (create it manually):\n\n") + title + "\n\n" + body;
         busy = false; ctl = null; try { saveSession(); } catch (_) {} render();
       })();
     };
@@ -5800,8 +5834,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       else if (cmd === "/race") { if (!argstr) transcript.push({ role: "system", text: "usage: /race <prompt>  — runs it on up to three installed engines at once and shows all answers" }); else raceEngines(argstr); }
       else if (cmd === "/review") { reviewLast(arg); }
       else if (cmd === "/ultrareview" || cmd === "/ur") { ultraReview(); }
-      else if (cmd === "/changelog") { (async () => { const range = arg && arg.trim() ? arg.trim() : null; let rng = range; if (!rng) { const t = await sh(["describe", "--tags", "--abbrev=0"]); const tag = (t.stdout || "").trim(); rng = tag ? tag + "..HEAD" : ""; } const lg = await sh(["log", "--no-color", "--no-merges", "--pretty=%h%x09%s%x1f%b%x1e"].concat(rng ? [rng] : ["-40"])); if (lg.err) { transcript.push({ role: "system", text: "git log failed" + (rng ? " for " + rng : "") + ": " + String(lg.stderr || lg.err.message).trim().split("\n")[0] }); render(); return; } const commits = parseCommits(lg.stdout || ""); const md = renderChangelog(commits, { title: "Changelog", range: rng || "recent" }); transcript.push({ role: "system", text: commits.length ? md : "no commits found" + (rng ? " in " + rng : "") }); render(); })(); }
-      else if (cmd === "/secrets") { try { const all = _cp.execSync("git ls-files -z --cached --others --exclude-standard", { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean); const files = all.slice(0, 5000); const found = []; /* tracked + new untracked (not ignored) files: a key in a file about to be committed counts too */ for (const f of files) { try { if (fs.statSync(path.join(cwd, f)).size > 400000) continue; const hits = scanSecrets(fs.readFileSync(path.join(cwd, f), "utf8")); if (hits.length) found.push("  " + f + " — " + hits.join(", ")); } catch (_) {} } transcript.push({ role: "system", text: found.length ? ("possible secrets found (tracked + untracked, not ignored):\n" + found.slice(0, 40).join("\n")) : "scanned " + files.length + " file" + (files.length === 1 ? "" : "s") + " (tracked + untracked, not ignored) — no obvious secrets found" }); if (all.length > files.length) transcript.push({ role: "system", text: "only the first " + files.length + " of " + all.length + " files were scanned" }); } catch (_) { transcript.push({ role: "system", text: "/secrets needs a git repo (uses git ls-files)" }); } }
+      else if (cmd === "/changelog") { (async () => { const range = arg && arg.trim() ? arg.trim() : null; let rng = range; if (!rng) { const t = await Git.later(["describe", "--tags", "--abbrev=0"], { cwd: process.cwd() }); const tag = (t.stdout || "").trim(); rng = tag ? tag + "..HEAD" : ""; } const lg = await Git.later(["log", "--no-color", "--no-merges", "--pretty=%h%x09%s%x1f%b%x1e"].concat(rng ? [rng] : ["-40"]), { cwd: process.cwd() }); if (lg.err) { transcript.push({ role: "system", text: "git log failed" + (rng ? " for " + rng : "") + ": " + String(lg.stderr || lg.err.message).trim().split("\n")[0] }); render(); return; } const commits = parseCommits(lg.stdout || ""); const md = renderChangelog(commits, { title: "Changelog", range: rng || "recent" }); transcript.push({ role: "system", text: commits.length ? md : "no commits found" + (rng ? " in " + rng : "") }); render(); })(); }
+      else if (cmd === "/secrets") { try { const all = Git.exec(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean); const files = all.slice(0, 5000); const found = []; /* tracked + new untracked (not ignored) files: a key in a file about to be committed counts too */ for (const f of files) { try { if (fs.statSync(path.join(cwd, f)).size > 400000) continue; const hits = scanSecrets(fs.readFileSync(path.join(cwd, f), "utf8")); if (hits.length) found.push("  " + f + " — " + hits.join(", ")); } catch (_) {} } transcript.push({ role: "system", text: found.length ? ("possible secrets found (tracked + untracked, not ignored):\n" + found.slice(0, 40).join("\n")) : "scanned " + files.length + " file" + (files.length === 1 ? "" : "s") + " (tracked + untracked, not ignored) — no obvious secrets found" }); if (all.length > files.length) transcript.push({ role: "system", text: "only the first " + files.length + " of " + all.length + " files were scanned" }); } catch (_) { transcript.push({ role: "system", text: "/secrets needs a git repo (uses git ls-files)" }); } }
       else if (cmd === "/scan") { const host = (arg || "").trim().split(/\s+/)[0] || "127.0.0.1"; const COMMON = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 5432, 6379, 8080, 8443, 9000]; transcript.push({ role: "system", text: "scanning " + host + " (" + COMMON.length + " common TCP ports)…" }); render(); quickScan(host, COMMON).then((open) => { if (open.refused) { const st = require("./lib/governance/ownership").instructions(open.refused.howTo); transcript.push({ role: "system", text: "refused: " + open.refused.reason + (st ? "\n" + st + "\nthen run: darknode verify " + open.refused.howTo.domain : "\nprove a domain with: darknode verify <domain>") }); render(); return; } transcript.push({ role: "system", text: open.length ? ("open on " + host + ": " + open.join(", ")) : open.unresolved ? "could not resolve " + host + " — nothing was scanned" : "no common ports open on " + host }); render(); }); }
       else if (cmd === "/shareusage") { const a = (arg || "").trim().toLowerCase(); if (a && a !== "on" && a !== "off") { transcript.push({ role: "system", text: "usage: /shareusage [on|off]  (no argument toggles)" }); render(); return; } const on = a === "on" ? true : a === "off" ? false : settingsStore.value.shareUsage === false; saveSetting("shareUsage", on); transcript.push({ role: "system", text: "usage sharing " + (on ? "ON — while you are signed in, Nexus tells Darknode once every 6 hours that this account uses it (version and OS only)" : "off — Nexus sends nothing about your usage") }); }
       else if (cmd === "/notify") { const a = (arg || "").trim().toLowerCase(); if (a && a !== "on" && a !== "off") { transcript.push({ role: "system", text: "usage: /notify [on|off]  (no argument toggles)" }); render(); return; } notify = a === "on" ? true : a === "off" ? false : !notify; saveSetting("notify", notify); transcript.push({ role: "system", text: "completion notifications " + (notify ? "ON — a bell rings (and a desktop notification) when a turn over ~15s finishes or Nexus stops to ask you something, so you can step away" : "off") }); }
@@ -5813,7 +5847,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const file = staged ? "" : a;
         const pathspec = file ? ["--", file] : [];
         const primary = ["-c", "color.ui=never", "diff"].concat(staged ? ["--cached"] : ["HEAD"]);
-        let d = ""; try { d = _cp.execFileSync("git", primary.concat(pathspec), { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (_) { try { d = _cp.execFileSync("git", ["-c", "color.ui=never", "diff"].concat(pathspec), { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (__) {} }
+        let d = ""; try { d = Git.exec(primary.concat(pathspec), { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (_) { try { d = Git.exec(["-c", "color.ui=never", "diff"].concat(pathspec), { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch (__) {} }
         if (!d.trim()) transcript.push({ role: "system", text: (staged ? "no staged changes" : file ? "no changes in " + file : "no changes vs HEAD (working tree clean)") });
         else { const files = (d.match(/^diff --git/gm) || []).length, adds = (d.match(/^\+(?!\+\+)/gm) || []).length, dels = (d.match(/^-(?!--)/gm) || []).length; transcript.push({ role: "system", text: (staged ? "staged: " : "") + files + " file" + (files === 1 ? "" : "s") + " changed   " + green("+" + adds) + "  " + red("-" + dels) }); transcript.push({ role: "diff", text: d.slice(0, 24000) }); }
       }
@@ -5893,7 +5927,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
                 const build = roles.find((r) => r.role === "builder") || roles[Math.min(1, roles.length - 1)];
                 const rev = roles.find((r) => r.role === "reviewer");
                 const stopped = () => ctl && ctl.stopped;
-                const gitDiff = () => { try { return _cp.execSync("git -c color.ui=never diff HEAD", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).slice(0, 6000); } catch (_) { return ""; } };
+                const gitDiff = () => { try { return Git.exec(["-c", "color.ui=never", "diff", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).slice(0, 6000); } catch (_) { return ""; } };
                 const verdictOf = (t) => { const m = String(t).toUpperCase().match(/\b(PASS|FAIL)\b/g); return m ? m[m.length - 1] : ""; }; // last PASS/FAIL wins
                 let plan = "";
                 if (arch) { setCard(arch.role, "run"); plan = await runRole(arch, "You are the ARCHITECT on a software team. Produce a concise, numbered implementation plan for the task. Do NOT write code — just the plan.\n\nTASK: " + task, false); setCard(arch.role, "ok"); block.items.push({ type: "text", full: "\n" + bold(cyan("architect · " + arch.engine)) + "\n" + plan, shown: 0 }); render(); }
@@ -6198,14 +6232,14 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
           render();
         }).catch(() => { transcript.push({ role: "system", text: "could not reach Ollama for the local model list" }); render(); });
       }
-      else if (cmd === "/recent") { try { let files = ""; try { files = _cp.execSync("git log -12 --name-only --pretty=format:", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} /* no commits yet: fall back to changed files */ let list = [...new Set(files.split("\n").filter(Boolean))]; const fromLog = list.length > 0; if (!list.length) { try { list = [...new Set(_cp.execSync("git ls-files -m -o --exclude-standard", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean))]; } catch (_) {} } transcript.push({ role: "system", text: list.length ? ("recently changed files (" + (fromLog ? "last commits" : "uncommitted") + "):\n" + list.slice(0, 30).map((f) => "  " + f).join("\n") + (list.length > 30 ? "\n  … +" + (list.length - 30) + " more" : "") + "\n(tip: /pin one to keep it in context)") : "no changes found" }); } catch (_) { transcript.push({ role: "system", text: "/recent needs a git repo" }); } }
+      else if (cmd === "/recent") { try { let files = ""; try { files = Git.exec(["log", "-12", "--name-only", "--pretty=format:"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} /* no commits yet: fall back to changed files */ let list = [...new Set(files.split("\n").filter(Boolean))]; const fromLog = list.length > 0; if (!list.length) { try { list = [...new Set(Git.exec(["ls-files", "-m", "-o", "--exclude-standard"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean))]; } catch (_) {} } transcript.push({ role: "system", text: list.length ? ("recently changed files (" + (fromLog ? "last commits" : "uncommitted") + "):\n" + list.slice(0, 30).map((f) => "  " + f).join("\n") + (list.length > 30 ? "\n  … +" + (list.length - 30) + " more" : "") + "\n(tip: /pin one to keep it in context)") : "no changes found" }); } catch (_) { transcript.push({ role: "system", text: "/recent needs a git repo" }); } }
       else if (cmd === "/keys") {
         const KS = KEY_SECTIONS;
         transcript.push({ role: "system", dismissable: true, lines: helpLines(KS, cols() - 4, { heading: (t) => bold(cyan(t)), name: (t) => cyan(t), desc: gray }).concat(["", gray("  (Esc closes this)")]) });
       }
 
       else if (cmd === "/cache") { const a2 = (arg || "").toLowerCase(); if (a2 === "off") { cacheOn = false; saveSetting("cache", false); transcript.push({ role: "system", text: "response cache OFF — every turn runs fresh. (saved)" }); } else if (a2 === "on") { cacheOn = true; saveSetting("cache", true); transcript.push({ role: "system", text: "response cache ON — an exact repeat of a read-only answer is served free. (saved)" }); } else if (a2 === "clear") { cacheClear(cwd); transcript.push({ role: "system", text: "response cache cleared (.nexus/cache)." }); } else { const s = cacheStats(cwd); transcript.push({ role: "system", text: "response cache " + (cacheOn ? green("ON") : red("OFF")) + "  ·  " + s.entries + " entr" + (s.entries === 1 ? "y" : "ies") + " · " + s.hits + " hit(s) · saved ~" + fmtK(s.savedTok) + " tokens" + (s.savedCost ? " ($" + s.savedCost.toFixed(4) + ")" : "") + "\n  serves an EXACT repeat of a read-only answer for free; changed context re-runs automatically.\n  /cache on · /cache off · /cache clear" }); } render(); }
-      else if (cmd === "/gaps") { try { const files = _cp.execSync("git ls-files -z", { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean); const found = []; for (const f of files) { try { if (fs.statSync(path.join(cwd, f)).size > 400000) continue; const lines = fs.readFileSync(path.join(cwd, f), "utf8").split("\n"); for (let i = 0; i < lines.length; i++) { const m = lines[i].match(/\b(TODO|FIXME|HACK|XXX|BUG)\b[:\s-]*(.*)/); if (m) found.push({ file: f, line: i + 1, kind: m[1], text: (m[2] || "").trim().slice(0, 80) }); } } catch (_) {} } if (arg === "plan") { if (!found.length) transcript.push({ role: "system", text: "no gaps to turn into a plan" }); else { plan = found.slice(0, 30).map((g) => ({ text: "resolve " + g.kind + " in " + g.file + ":" + g.line + (g.text ? " — " + g.text : ""), done: false })); savePlan(); transcript.push({ role: "system", text: "turned " + plan.length + " gap(s) into a plan — /plan run to work through them" }); transcript.push({ role: "plan" }); } } else transcript.push({ role: "system", text: found.length ? ("gaps (" + found.length + " TODO/FIXME/HACK/XXX/BUG):\n" + found.slice(0, 40).map((g) => "  " + g.file + ":" + g.line + "  " + g.kind + (g.text ? " " + g.text : "")).join("\n") + (found.length > 40 ? "\n  … and " + (found.length - 40) + " more" : "") + "\n/gaps plan turns these into a checklist") : "no TODO/FIXME/HACK/XXX/BUG markers in tracked files" }); } catch (_) { transcript.push({ role: "system", text: "/gaps needs a git repo (uses git ls-files)" }); } }
+      else if (cmd === "/gaps") { try { const files = Git.exec(["ls-files", "-z"], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean); const found = []; for (const f of files) { try { if (fs.statSync(path.join(cwd, f)).size > 400000) continue; const lines = fs.readFileSync(path.join(cwd, f), "utf8").split("\n"); for (let i = 0; i < lines.length; i++) { const m = lines[i].match(/\b(TODO|FIXME|HACK|XXX|BUG)\b[:\s-]*(.*)/); if (m) found.push({ file: f, line: i + 1, kind: m[1], text: (m[2] || "").trim().slice(0, 80) }); } } catch (_) {} } if (arg === "plan") { if (!found.length) transcript.push({ role: "system", text: "no gaps to turn into a plan" }); else { plan = found.slice(0, 30).map((g) => ({ text: "resolve " + g.kind + " in " + g.file + ":" + g.line + (g.text ? " — " + g.text : ""), done: false })); savePlan(); transcript.push({ role: "system", text: "turned " + plan.length + " gap(s) into a plan — /plan run to work through them" }); transcript.push({ role: "plan" }); } } else transcript.push({ role: "system", text: found.length ? ("gaps (" + found.length + " TODO/FIXME/HACK/XXX/BUG):\n" + found.slice(0, 40).map((g) => "  " + g.file + ":" + g.line + "  " + g.kind + (g.text ? " " + g.text : "")).join("\n") + (found.length > 40 ? "\n  … and " + (found.length - 40) + " more" : "") + "\n/gaps plan turns these into a checklist") : "no TODO/FIXME/HACK/XXX/BUG markers in tracked files" }); } catch (_) { transcript.push({ role: "system", text: "/gaps needs a git repo (uses git ls-files)" }); } }
       else if (cmd === "/dream") { const conv = transcript.filter((m) => m.role === "user" || m.role === "nexus").slice(-16); if (!conv.length) { transcript.push({ role: "system", text: "nothing to consolidate yet — have a conversation first" }); render(); return; } transcript.push({ role: "user", text: "/dream" }); const block = { role: "nexus", items: [] }; transcript.push(block); scroll = 0; busy = true; busyStart = Date.now(); busyWord = "Dreaming"; ctl = makeCtl(); const card = { type: "tool", id: "dr", name: "Task", label: "Task(consolidate memory)", status: "run", start: Date.now() }; block.items.push(card); startTick(); render(); (async () => {
         const digest = conv.map((m) => m.role === "user" ? "USER: " + m.text : "NEXUS: " + (m.items || []).filter((it) => it.type === "text").map((it) => it.full).join(" ")).join("\n").slice(0, 4000);
         const dreamPrompt = "From this coding session, extract 3-8 durable, reusable facts about THIS project (conventions, gotchas, key files, decisions). Output ONLY bullet points, one per line starting with '- '. No preamble.\n\n" + digest;
@@ -6222,8 +6256,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         else if (s === "add") { const txt = argstr.split(/\s+/).slice(1).join(" "); if (txt) { plan.push({ text: txt, done: false }); savePlan(); transcript.push({ role: "plan" }); } else transcript.push({ role: "system", text: "usage: /plan add <task text>" }); }
         else if (s === "done") { const n = parseInt(argstr.split(/\s+/)[1], 10); if (plan[n - 1]) { plan[n - 1].done = !plan[n - 1].done; savePlan(); transcript.push({ role: "plan" }); } else transcript.push({ role: "system", text: "no task #" + argstr.split(/\s+/)[1] }); }
         else planGen(argstr); }
-      else if (cmd === "/git") { try { const br = _cp.execSync("git branch --show-current", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); const st = _cp.execSync("git -c color.ui=never status --porcelain", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); let log = ""; try { log = _cp.execSync("git -c color.ui=never log --oneline -8", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) { log = "(no commits yet)"; } transcript.push({ role: "system", text: "branch: " + (br || "(detached)") + "\n\nstatus:\n" + (st ? st.split("\n").map((l) => "  " + l).join("\n") : "  working tree clean") + "\n\nrecent commits:\n" + log.split("\n").map((l) => "  " + l).join("\n") }); } catch (_) { transcript.push({ role: "system", text: "not a git repo (or git not installed)" }); } }
-      else if (cmd === "/blame") { if (!arg) transcript.push({ role: "system", text: "usage: /blame <file>  — shows who last changed each of the first lines" }); else { try { const b = _cp.execFileSync("git", ["blame", "-L", "1,40", "--date=short", "--", arg], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); transcript.push({ role: "system", text: "blame " + arg + " (first 40 lines):\n" + b.replace(/\n+$/, "") }); } catch (e) { transcript.push({ role: "system", text: "blame failed: " + (String(e.stderr || "").trim().split("\n")[0] || String(e.message).split("\n")[0]) }); } } }
+      else if (cmd === "/git") { try { const br = Git.exec(["branch", "--show-current"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); const st = Git.exec(["-c", "color.ui=never", "status", "--porcelain"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); let log = ""; try { log = Git.exec(["-c", "color.ui=never", "log", "--oneline", "-8"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch (_) { log = "(no commits yet)"; } transcript.push({ role: "system", text: "branch: " + (br || "(detached)") + "\n\nstatus:\n" + (st ? st.split("\n").map((l) => "  " + l).join("\n") : "  working tree clean") + "\n\nrecent commits:\n" + log.split("\n").map((l) => "  " + l).join("\n") }); } catch (_) { transcript.push({ role: "system", text: "not a git repo (or git not installed)" }); } }
+      else if (cmd === "/blame") { if (!arg) transcript.push({ role: "system", text: "usage: /blame <file>  — shows who last changed each of the first lines" }); else { try { const b = Git.exec(["blame", "-L", "1,40", "--date=short", "--", arg], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); transcript.push({ role: "system", text: "blame " + arg + " (first 40 lines):\n" + b.replace(/\n+$/, "") }); } catch (e) { transcript.push({ role: "system", text: "blame failed: " + (String(e.stderr || "").trim().split("\n")[0] || String(e.message).split("\n")[0]) }); } } }
       else if (cmd === "/index" && argstr) {
         if (!index) { transcript.push({ role: "system", text: "no index yet — run /index first (an index from an older Nexus needs rebuilding too)" }); return; }
         const hits = bm25.search(index, argstr, { k: 8 });
@@ -6245,7 +6279,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         else transcript.push({ role: "system", text: "usage:  /snippet save <name> <text…>   ·   /snippet <name> [args]   ·   /snippet del <name>   ·   /snippets to list" }); }
       else if (cmd === "/snippets") { const ks = Object.keys(snippets); transcript.push({ role: "system", text: ks.length ? ("saved snippets:\n" + ks.map((k) => "  " + k + "  " + gray(oneline(snippets[k], 50))).join("\n")) : "no snippets yet — /snippet save <name> <text>" }); }
       else if (cmd === "/codereview" || cmd === "/code-review") codeReview(argstr);
-      else if (cmd === "/explain") { if (arg) submit("Explain, in plain English, what @" + arg + " does and how it works. Do not modify anything."); else { let d = ""; try { d = _cp.execSync("git -c color.ui=never diff HEAD", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} if (!d.trim()) transcript.push({ role: "system", text: "no uncommitted changes to explain — try /explain <file>" }); else submit("Explain, in plain English, what these uncommitted changes do (do not modify anything):\n\n" + d.slice(0, 4000)); } }
+      else if (cmd === "/explain") { if (arg) submit("Explain, in plain English, what @" + arg + " does and how it works. Do not modify anything."); else { let d = ""; try { d = Git.exec(["-c", "color.ui=never", "diff", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (_) {} if (!d.trim()) transcript.push({ role: "system", text: "no uncommitted changes to explain — try /explain <file>" }); else submit("Explain, in plain English, what these uncommitted changes do (do not modify anything):\n\n" + d.slice(0, 4000)); } }
       else if (cmd === "/test") { if (!arg) transcript.push({ role: "system", text: "usage: /test <file> — generate thorough unit tests for it and run them" }); else submit("Write thorough unit tests for @" + arg + ", save them in this project's conventional test location/framework, then run the tests."); }
       else if (cmd === "/refactor") { if (!argstr) transcript.push({ role: "system", text: "usage: /refactor <file or area> — restructure it for clarity WITHOUT changing behavior (runs the tests after to prove it)" }); else submit("Refactor " + argstr + " for clarity, structure, and maintainability WITHOUT changing its observable behavior or public API. If tests exist, run them afterward and make sure they still pass; otherwise verify by exercising the code. Then summarize what you changed and why."); }
       else if (cmd === "/migrate") { if (!argstr) transcript.push({ role: "system", text: "usage: /migrate <from> to <to> — e.g. /migrate CommonJS to ESM · /migrate express 4 to 5 · /migrate callbacks to async/await" }); else submit("Migrate this project: " + argstr + ". Do it incrementally and safely — update the code plus any config/build, fix every import/usage across the project, and keep it building with tests passing. Then summarize the migration and flag anything needing manual follow-up."); }

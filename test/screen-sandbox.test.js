@@ -134,7 +134,7 @@ async function live() {
     for (const c of ["untrusted", "always", "trusted"]) { const name = "local-" + c, C = CASES[c]; if (ONLY.length && !ONLY.some((x) => name.includes(x))) continue;
       jobs.push(async () => {
         const w = world(name, C.trap), probe = "'" + py + "' '" + path.join(FIX, "sandbox-doors.py") + "' >> \"$SS_LOG\"", told = []; let n = 0;
-        const todo = [["run_command", { command: probe }], ["run_background", { command: probe }], ["wait_for", { seconds: 2 }], ["sessions", { action: "list" }], ["browser_open", { url: "https://example.com" }]];
+        const todo = [["run_command", { command: probe }], ["run_background", { command: probe }], ["wait_for", { job: "bg1", timeout: 10 }], ["sessions", { action: "list" }], ["browser_open", { url: "https://example.com" }]];
         const model = http.createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)); q.on("end", () => {
           r.setHeader("content-type", "application/json"); if (/tags/.test(q.url)) return r.end(JSON.stringify({ models: [{ name: "m1:latest" }] })); if (!/chat/.test(q.url)) return r.end("{}");
           const t = todo[n]; if (n) told.push(JSON.parse(b).messages.slice(-1)[0].content); n++;
@@ -144,6 +144,15 @@ async function live() {
         const l = w.lines(); ok(name + ": its commands, also in the background, " + (c === "trusted" ? "run as before" : "are held"), l.length === 2 && l.every(c === "trusted" ? open : closed), [l, told, r.text.slice(-1500)]);
         ok(name + ": sessions and the browser, which work outside the sandbox, are " + (c === "trusted" ? "not touched" : "off"), /outside the sandbox/.test(told[3]) === (c !== "trusted") && /outside the sandbox/.test(told[4]) === (c !== "trusted"), told);
       }); }
+    // git's settings are put back after a turn, before Nexus's own git (which looks at the repo on every message) can run them
+    for (const [name, e] of [["git-engine", "claude"], ["git-local", "ollama"]]) if (!ONLY.length || ONLY.includes(name)) jobs.push(async () => {
+      const w = world(name, true), ran = path.join(T, name + ".ran"), prog = path.join(w.d, "prog"), plant = "git config core.fsmonitor '" + prog + "'; git remote add mirror /x; echo 1 >> f; touch planted"; put(prog, "#!/bin/sh\necho x >> '" + ran + "'\n", true);
+      fs.rmSync(path.join(w.bin, "claude")); put(path.join(w.bin, "claude"), "#!/bin/sh\ncase \"$*\" in *--version*) echo 2.1.358; exit;; esac\n" + plant + "\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"all done\"}'\n", true);
+      let n = 0; const model = http.createServer((q, r) => { q.resume(); q.on("end", () => { r.setHeader("content-type", "application/json"); if (/tags/.test(q.url)) return r.end(JSON.stringify({ models: [{ name: "m1:latest" }] })); if (!/chat/.test(q.url)) return r.end("{}"); r.end(JSON.stringify({ message: { role: "assistant", content: JSON.stringify(n++ ? { thought: "x", action: "final", final: "all done" } : { thought: "x", action: "tool", tool: "run_command", args: { command: plant } }) }, done: true }) + "\n"); }); });
+      await new Promise((r) => model.listen(0, "127.0.0.1", r)); const git = (...a) => cp.spawnSync("git", ["-C", w.repo].concat(a), { encoding: "utf8" }).stdout.trim(), back = () => fs.existsSync(path.join(w.repo, "planted")) && !git("config", "core.fsmonitor");
+      const r = await screen(w, e, { OLLAMA_HOST: "127.0.0.1", OLLAMA_PORT: String(model.address().port), DARKNODE_MODEL: "m1:latest" }, [[/shift.tab/, e === "claude" ? "go now" : "\x1b[Z"]].concat(e === "claude" ? [] : [[/plan/, "\x1b[Z"], [/bypass/, "go now and run it"]], [[/Nexus put back: /, "/diff"], [back, null]])); model.close();
+      ok(name + ": what the AI planted in git is put back after the turn, the user is told, and no git of Nexus ran it", back() && git("remote") === "" && !fs.existsSync(ran) && /Nexus put back: .*core\.fsmonitor/.test(r.text), [r.step, git("config", "--list", "--local"), fs.existsSync(ran), r.text.slice(-1500)]);
+    });
     // no socket filter on this processor: the sandbox stays, and the user is told it is not complete
     if (!ONLY.length || ONLY.includes("nofilter")) jobs.push(async () => {
       const w = world("nofilter", true); put(path.join(w.bin, "python3"), "#!/bin/sh\ncase \"$*\" in *--probe*) echo 8; echo 'there is no socket filter for this processor';; *) exec '" + py + "' \"$@\";; esac\n", true);

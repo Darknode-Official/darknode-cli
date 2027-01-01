@@ -552,6 +552,9 @@ What stops working inside it:
 
 What you type yourself (`!`, `/verify`, `/bisect`) is not sandboxed.
 
+Git settings are put back after every turn, see [below](#what-the-ai-changes-in-git). A
+background command the AI started in the sandbox ends with the turn.
+
 **The question popup.** An engine asks you through a port on `127.0.0.1` with a new random
 token for each run. Nexus checks the token before it reads anything else. A message can only
 ask a question or show a link: it can't approve anything, run a command or open a page.
@@ -585,11 +588,8 @@ Inside it, the AI and everything it starts:
 **Commits** work, also from a subfolder and from a git worktree. Pushing needs a login, so do
 it yourself afterwards.
 
-**Git settings are only partly protected.** If the AI changed the repo's own `.git/config` or a
-git hook so that git would start a program, Nexus tries to put the old one back after the run
-and says so. This isn't complete yet: some changes, including where git pushes to, are not
-noticed. After a run in a repo you don't trust, look at its git settings and hooks before you
-use git there.
+**Git settings** are put back after the run, see [below](#what-the-ai-changes-in-git). Commits,
+branches and tags stay.
 
 **Package caches.** Each run has its own, which is deleted at the end. A shared cache would
 carry code into your other projects. Packages are downloaded again in every run.
@@ -613,11 +613,42 @@ What it doesn't stop:
 - changes to the engines' own folders (`~/.claude`, `~/.codex` and so on) and the temp folder.
   A setting changed there also counts in later runs without the sandbox
 - changes to the project. A script it writes there runs outside the sandbox when you run it
-- every change to git's settings (see above)
-- a program the AI starts in a way that outlives the run. It stays in the sandbox
+- on Linux before 6.12: signals to your other programs, and to Nexus itself (see below)
 
 If one of your own hooks blocks the prompt, `nexus --print` exits with 1 and says so on
 stderr, with the hook's reason. Claude Code, Codex and Gemini exit with 0 by themselves.
+
+### What the AI Changes in Git
+
+Git can start programs that a repo's settings name, and it does so outside the sandbox when
+you use git yourself. So in the sandbox Nexus notes how git is set up before the AI starts,
+and puts it back when the AI is done: after the run with `--print --sandbox`, and after every
+turn on screen. It says what it put back. That covers:
+
+- settings that start a program, all hooks, and every setting for where push, pull and fetch go
+- files that the settings include, and the folder that `core.hooksPath` names
+- the project, repos inside it, submodules, worktrees, and a `.git` that was swapped
+
+Commits, branches, tags and harmless settings stay. What was replaced is kept in
+`~/.nexus/put-back`. Some things to know:
+
+- **Your own changes count too.** A remote you add in another window while the AI works is put
+  back. Add it again afterwards.
+- **A remote or upstream that the AI sets is put back**, also when you asked for it. Set it
+  yourself. A repo it clones into a new folder keeps its remote.
+- **While the AI works**, a changed setting is there until the turn ends. Don't use git in that
+  folder in another window, and close editors that run git by themselves.
+- **Nothing outlives the run.** Programs that the AI started are ended before Nexus looks.
+- **If Nexus is killed**, the sandbox's own parent puts the settings back. If that was killed
+  as well, the next start does it before any git command. Both times Nexus tells you.
+- **Linux before 6.12** can't stop the AI from ending Nexus. Nexus says so, and looks again at
+  the next start.
+- **Files of the project** are not put back. Look at what changed before you run a script, or
+  before a hook of yours runs one.
+
+Nexus's own git commands ignore programs named in the settings of a repo you haven't trusted,
+and of one the AI works on in the sandbox. Where a commit needs your hooks, filters or
+signing there, `/commit` and `/pr` stop and say so.
 
 ### /browser — The AI's Browser Stays Out of Your Way
 
