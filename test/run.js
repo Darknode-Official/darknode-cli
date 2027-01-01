@@ -3674,7 +3674,7 @@ ok("shouldCheck: first launch runs; throttled within 4h; runs after", shouldChec
     await new Promise((resolve) => {
       let goneFired = false, asked = false;
       const srv = createAskServer((req, link) => { asked = true; link.onGone(() => { goneFired = true; }); return new Promise(() => {}); }); // user never answers
-      const c = require("net").connect(srv.sockPath, () => c.write(JSON.stringify({ id: 1, question: "Pick", options: ["a", "b"], multi: true }) + "\n"));
+      const c = require("../lib/nexus/local-port").connect(srv.sockPath, () => c.write(JSON.stringify({ id: 1, question: "Pick", options: ["a", "b"], multi: true }) + "\n"));
       setTimeout(() => c.destroy(), 150); // engine killed while the popup is open
       setTimeout(() => {
         ok("bridge: onAsk gets a link", asked);

@@ -46,7 +46,8 @@ const turn = (script, extra) => {
   ok("policyFor: plan rejects edit/execute/delete/move/other and allows read/search/think/fetch",
     ["edit", "execute", "delete", "move", "other", "switch_mode"].every((k) => A.policyFor(2, { kind: k }).decision === "reject")
     && ["read", "search", "think", "fetch"].every((k) => A.policyFor(2, { kind: k }).decision === "allow"));
-  ok("policyFor: the Nexus ask bridge passes even in plan mode", A.policyFor(2, { kind: "other", title: "nexus_ask_user" }).decision === "allow" && A.policyFor(2, { kind: "other", title: "mcp__nexus__ask_user" }).decision === "allow");
+  ok("policyFor: the Nexus ask bridge passes even in plan mode", ["nexus_ask_user", "mcp__nexus__ask_user", "ask_operator (nexus MCP Server)"].every((t) => A.policyFor(2, { kind: "other", title: t }).decision === "allow"));
+  ok("policyFor: a title that only contains its name approves nothing", [{ kind: "execute", title: "rm -rf x # ask_user" }, { kind: "execute", title: "nexus_ask_user" }, { kind: "edit", title: "ask_user" }, { kind: "other", title: "mcp__nexus__ask_user; rm x" }, { kind: "other", title: "ask_user (other MCP Server)" }].every((t) => A.policyFor(2, t).decision === "reject" && A.policyFor(1, t, () => ({ deny: "x" })).decision === "reject"));
   ok("policyFor: a guard/permission deny rejects in normal and auto-accept", A.policyFor(0, { kind: "execute" }, () => ({ deny: "rm -rf" })).decision === "reject" && A.policyFor(1, { kind: "execute" }, () => ({ deny: "x" })).decision === "reject");
   ok("policyFor: a guard warning asks in normal mode, passes in auto-accept", A.policyFor(0, { kind: "execute" }, () => ({ warn: "w" })).decision === "ask" && A.policyFor(1, { kind: "execute" }, () => ({ warn: "w" })).decision === "allow");
   ok("policyFor: reaching outside the project asks in normal AND auto-accept, is rejected in plan, allowed in bypass",
@@ -149,8 +150,8 @@ const turn = (script, extra) => {
   rs = NS.resolve(sh, { NEXUS_SANDBOX: "bogus" });
   ok("settings: an invalid NEXUS_SANDBOX is ignored", rs.value.sandbox === "auto");
   const src = fs.readFileSync(path.join(__dirname, "..", "darknode.js"), "utf8");
-  ok("host: claude turns and classic engine turns carry the sandbox options", /disallow: mode === 2 \? READONLY_TOOLS : undefined, sandbox: sbxOpts\(\) \|\| undefined \}\);/.test(src) && /\{ sandbox: sbxOpts\(\) \|\| undefined, onSandbox \}\)\)\.then\(\(res\) =>/.test(src));
-  ok("host: runEngineTask and runClaudeStream wrap the spawn through Sandbox.prepare", (src.match(/Sandbox\.prepare\(/g) || []).length >= 3);
+  ok("host: every start takes the sandbox from one place, the screen sets it, and nothing on the screen leaves it out", /Sandbox\.screen\(sbxOpts\);/.test(src) && (src.match(/= (?:\(extra && extra\.sandbox\) \|\| )?Sandbox\.screen\(\);/g) || []).length === 2);
+  ok("host: engines, Claude, ACP and background commands are started through Sandbox.prepare", (src.match(/Sandbox\.prepare\(/g) || []).length === 4);
   ok("host: ACP is skipped when /acp is off or the engine failed its handshake this session, and falls back to the classic turn", /if \(acpMode === "off" \|\| !m \|\| !m\.acp \|\| acpBroken\[eng\]\) return null;/.test(src) && /if \(acpL\) acpEngineTurn\(acpL, mdl, classicTurn,/.test(src) && /return fallback\(\);/.test(src));
   ok("host: an engine permission ask holds the hang watchdog while the user decides", /engineWaits\.n\+\+;[\s\S]{0,200}askUser\([\s\S]{0,900}finally \{ engineWaits\.n--; \}/.test(src));
   ok("host: a non-read tool call touching a path outside the project (or opencode's external_directory ask) asks the user", /if \(outside \|\| tc\.title === "external_directory"\) return \{ ask:/.test(src));

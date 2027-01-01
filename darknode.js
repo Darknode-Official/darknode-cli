@@ -1833,8 +1833,8 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     args = web.args(args);
     let out = "";
     let spawnEnv = web.env((extra && extra.env) ? Object.assign({}, process.env, extra.env) : process.env); // e.g. $OPENCODE_CONFIG pointing at the Nexus ask bridge
-    if (extra && extra.sandbox && engine === "aider") { try { require("fs").mkdirSync(require("path").join(os.homedir(), ".aider"), { recursive: true }); } catch (_) {} } // its own folder: inside, a first run could not make it
-    if (extra && extra.sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, extra.sandbox)); if (extra.sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; if (extra.onSandbox) extra.onSandbox(w); } // Landlock: no secrets, writes only where allowed
+    const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null;
+    if (sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, sandbox)); if (sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; see = w.see; } // Landlock: no secrets, writes only where allowed
     const p = _cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" }); // own process group so an interrupt kills the whole tree
     const to = idleWatchdog(() => killGroup(p, "SIGKILL"));
     let killed = false, err = "";
@@ -1843,7 +1843,7 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     p.stdout.setEncoding("utf8"); p.stderr.setEncoding("utf8"); // StringDecoder: a multi-byte char split across chunks isn't mangled into U+FFFD
     p.stdout.on("data", (s) => { to.touch(); out += s; if (out.length > 400000) out = out.slice(-400000); if (onChunk) onChunk(s); else if (!tuiActive) process.stdout.write(gray("    " + s.replace(/\n/g, "\n    "))); });
     p.stderr.on("data", (d) => { to.touch(); err += d; if (err.length > 20000) err = err.slice(-20000); }); // kept apart: stderr chatter ("Loaded cached credentials.") must not corrupt JSON stdout
-    p.on("close", (code) => { to.clear(); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
+    p.on("close", (code) => { to.clear(); if (see) see(out + "\n" + err); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
     p.on("error", (e) => { to.clear(); resolve({ ok: false, output: "engine spawn error: " + e.message + " (is '" + engine + "' installed & logged in?)" }); });
   });
 }
@@ -1883,7 +1883,8 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
     let env = opts.small ? Object.assign({}, process.env, { ANTHROPIC_SMALL_FAST_MODEL: opts.small, CLAUDE_CODE_BG_CLASSIFIER_MODEL: opts.small }) : process.env;
     env = web.env(env);
     let bin = "claude";
-    if (opts.sandbox) { const w = Sandbox.prepare(bin, args, env, Object.assign({ cwd }, opts.sandbox)); bin = w.cmd; args.splice(0, args.length, ...w.args); env = w.env; if (h.onSandbox) h.onSandbox(w); } // Landlock: no secrets, writes only where allowed
+    const sandbox = Sandbox.screen(); let see = () => {};
+    if (sandbox) { const w = Sandbox.prepare(bin, args, env, Object.assign({ cwd }, sandbox)); bin = w.cmd; args.splice(0, args.length, ...w.args); env = w.env; see = w.see; } // Landlock: no secrets, writes only where allowed
     const cp = _cp.spawn(bin, args, { cwd, env, detached: process.platform !== "win32" }); // own process group so an interrupt kills claude and its tool subprocesses
     const to = idleWatchdog(() => killGroup(cp, "SIGKILL"));
     try { cp.stdin.on("error", () => {}); cp.stdin.end(viaStdin ? prompt : undefined); } catch (_) {} // big prompt on stdin, else EOF so claude doesn't wait on stdin
@@ -1919,7 +1920,7 @@ function runClaudeStream(prompt, cwd, cont, h, ctl, opts) {
           else if (se.type === "message_delta" && se.usage && se.usage.output_tokens != null) h.onLiveTokens && h.onLiveTokens(se.usage.output_tokens); // real running output-token count for the message in flight
         }
         else if (ev.type === "user" && ev.message) {
-          for (const c of ev.message.content || []) if (c.type === "tool_result") h.onToolResult && h.onToolResult({ id: c.tool_use_id, content: c.content, isError: c.is_error }, ev.parent_tool_use_id || null);
+          for (const c of ev.message.content || []) if (c.type === "tool_result") { see(typeof c.content === "string" ? c.content : JSON.stringify(c.content)); h.onToolResult && h.onToolResult({ id: c.tool_use_id, content: c.content, isError: c.is_error }, ev.parent_tool_use_id || null); }
         }
         else if (ev.type === "result") { res = ev; if (ev.is_error && /not logged in/i.test(ev.result || "")) ev.result = CLAUDE_SIGNED_OUT; if (ev.result && !finalText.trim()) finalText = ev.result; h.onResult && h.onResult(ev); }
       }
@@ -2266,8 +2267,9 @@ const { describe: describeSettings } = require("./lib/cli/settings"); // /settin
 // Extended device tools for the local agent: content search, file find, HTTP fetch,
 // system info, process list, and filesystem management. Returns a result object,
 // or null if `name` isn't a device tool (so the caller can fall through).
+const BROWSER_OFF = "The browser runs outside the sandbox, so it is off while the sandbox is on. Don't retry; tell the user.";
 const AGENT_TODOS = []; // the agent's live task checklist (todo_write), like Claude Code's TodoWrite
-async function deviceTool(name, a, cwd) {
+async function deviceTool(name, a, cwd, sh) { // sh: coderShell options for the commands a tool runs
   const fs = require("fs"), path = require("path"), os = require("os");
   const rp = (p) => Jail.assertInJail(p == null ? "." : p, cwd); // sandbox all device-tool file ops to cwd (symlink/dot-dot safe)
   const SKIP = /(^|\/)(\.git|node_modules|dist|build|\.nexus|\.cache)(\/|$)/;
@@ -2315,7 +2317,7 @@ async function deviceTool(name, a, cwd) {
   // batch: run several READ-ONLY lookups (read_file/search/find/list_dir) in ONE call, routed
   // through this same dispatcher, so the agent investigates in one round-trip instead of many
   // (lib/nexus/batch.js). Read-only by construction — writes/exec cannot slip through a batch.
-  if (name === "batch" || name === "batch_read") return await require("./lib/nexus/batch").batchTool(a, cwd, (n, args) => deviceTool(n, args, cwd));
+  if (name === "batch" || name === "batch_read") return await require("./lib/nexus/batch").batchTool(a, cwd, (n, args) => deviceTool(n, args, cwd, sh));
   // invariants: lint the agent's OWN pending diff (working tree vs HEAD + untracked) against the
   // repo's declared deterministic rules in .nexus/invariants.json — stray debug lines, new TODOs,
   // new deps, forbidden-path edits, test-ratchet. A self-review finish gate (lib/nexus/invariants.js).
@@ -2331,7 +2333,7 @@ async function deviceTool(name, a, cwd) {
     return await require("./lib/nexus/bisect").bisectTool(a, cwd, {
       restore: (tree, paths) => nexusRestore(cwd, tree, paths),
       snapshot: () => nexusCheckpoint(cwd),
-      runTest: async (cmd) => { const r = await coderShell(cmd, cwd); return { code: r.code, output: r.output }; },
+      runTest: async (cmd) => { const r = await coderShell(cmd, cwd, sh); return { code: r.code, output: r.output }; },
       detectTest: () => { let entries = []; try { entries = fs.readdirSync(cwd); } catch (_) {} const files = {}; for (const n of ["package.json", "Makefile", "makefile", "GNUmakefile"]) if (entries.includes(n)) { try { files[n] = fs.readFileSync(path.join(cwd, n), "utf8"); } catch (_) {} } const picked = pickVerify(detectProjectCommands(entries, files)); return picked ? picked.cmd : null; },
     });
   }
@@ -2340,7 +2342,7 @@ async function deviceTool(name, a, cwd) {
   // bisect (which proves it by re-running the test) (lib/nexus/explainbreak.js).
   if (name === "explain_break" || name === "explainbreak" || name === "blame_turn") {
     return await require("./lib/nexus/explainbreak").explainBreakTool(a, cwd, {
-      runTest: async (cmd) => { const r = await coderShell(cmd, cwd); return { code: r.code, output: r.output }; },
+      runTest: async (cmd) => { const r = await coderShell(cmd, cwd, sh); return { code: r.code, output: r.output }; },
       detectTest: () => { let entries = []; try { entries = fs.readdirSync(cwd); } catch (_) {} const files = {}; for (const n of ["package.json", "Makefile", "makefile", "GNUmakefile"]) if (entries.includes(n)) { try { files[n] = fs.readFileSync(path.join(cwd, n), "utf8"); } catch (_) {} } const picked = pickVerify(detectProjectCommands(entries, files)); return picked ? picked.cmd : null; },
     });
   }
@@ -2351,13 +2353,14 @@ async function deviceTool(name, a, cwd) {
     return await require("./lib/nexus/shrink").shrinkTool(a, cwd, {
       restore: (tree, paths) => nexusRestore(cwd, tree, paths),
       snapshot: () => nexusCheckpoint(cwd),
-      runTest: async (cmd) => { const r = await coderShell(cmd, cwd); return { code: r.code, output: r.output }; },
+      runTest: async (cmd) => { const r = await coderShell(cmd, cwd, sh); return { code: r.code, output: r.output }; },
       detectTest: () => { let entries = []; try { entries = fs.readdirSync(cwd); } catch (_) {} const files = {}; for (const n of ["package.json", "Makefile", "makefile", "GNUmakefile"]) if (entries.includes(n)) { try { files[n] = fs.readFileSync(path.join(cwd, n), "utf8"); } catch (_) {} } const picked = pickVerify(detectProjectCommands(entries, files)); return picked ? picked.cmd : null; },
     });
   }
   // Agentic browser: attach to the user's already-open (debuggable) browser and see/act on their
   // real tabs, instead of launching a fresh one. Talks CDP over a zero-dep WebSocket (lib/nexus/browser.js).
   if (name === "browser_screenshot" || name === "browser_shot") { try { for (const k of ["path", "file"]) if (a[k] != null && a[k] !== "") a[k] = rp(a[k]); } catch (e) { return { error: e.message }; } } // the PNG is written to this path
+  if (/^browser_(?!status$)/.test(name) && Sandbox.on()) { Sandbox.screen().blocked("the AI's browser"); return { error: BROWSER_OFF }; }
   if (/^browser_(?!status$)/.test(name) && Web.host().mode !== "visible" && !(await Web.host().consent("tabs"))) return { error: "The user did not agree to the AI using their own browser. Don't try again; ask them if you need a page they have open." };
   if (String(name).startsWith("browser_")) { const r = await require("./lib/nexus/browser").browserTool(name, a, cwd); if (r !== null) return r; }
   // view_image: base64-encode a local image into a provider vision block so a multimodal model
@@ -2367,10 +2370,10 @@ async function deviceTool(name, a, cwd) {
   // git_tool: READ-ONLY structured git (status/log/diff/show/blame/branch). coderShell is injected
   // as the shell runner (already scoped to cwd); mutating verbs are refused inside the module
   // (lib/nexus/git-tool.js).
-  if (name === "git_tool" || name === "git") return await require("./lib/nexus/git-tool").gitTool(a, cwd, { run: (cmd) => coderShell(cmd, cwd) });
+  if (name === "git_tool" || name === "git") return await require("./lib/nexus/git-tool").gitTool(a, cwd, { run: (cmd) => coderShell(cmd, cwd, sh) });
   // lint_format: auto-detect the project formatter/linter and FIX in place (complements `verify`,
   // which only reports). A formatter that isn't installed is skipped gracefully (lib/nexus/lint-format.js).
-  if (name === "lint_format" || name === "lint" || name === "format" || name === "fmt") return await require("./lib/nexus/lint-format").lintFormatTool(a, cwd, { run: (cmd) => coderShell(cmd, cwd) });
+  if (name === "lint_format" || name === "lint" || name === "format" || name === "fmt") return await require("./lib/nexus/lint-format").lintFormatTool(a, cwd, { run: (cmd) => coderShell(cmd, cwd, sh) });
   // notebook_edit: read/edit/insert/delete Jupyter .ipynb cells structurally. rp() is handed in as
   // the path-escape guard, exactly like view_image (lib/nexus/notebook-edit.js).
   if (name === "notebook_edit" || name === "notebook" || name === "ipynb") return require("./lib/nexus/notebook-edit").notebookEditTool(a, cwd, rp);
@@ -2415,6 +2418,7 @@ async function deviceTool(name, a, cwd) {
     if (!syms.length) res.note = /\.jsonc?$/i.test(fp) ? "JSON has no symbols — use json_query {path, query, keys_only:true} to see its structure" : "no functions/classes recognized in this file type — use read_file or search";
     return res;
   }
+  if (name === "sessions" && Sandbox.on()) return { error: "background sessions run outside the sandbox, so they are off while it is on" };
   if (name === "sessions") return require("./lib/nexus/hub/tool").sessionsTool(a, cwd); // background agent sessions (lib/nexus/hub)
   return null;
 }
@@ -2828,16 +2832,25 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const web = Web.host(); web.setMode(S.browser); // /browser: silent | ask | visible
     let pendingLink = null; // an address an AI's command wanted to open; the user opens it with "o"
     const acpBroken = {}; // engine -> why: its ACP handshake failed this session, so it stays on the classic path
-    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME });
+    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: mode === 2 ? [] : [cwd], started: onSandbox, blocked: onBlocked }); // extraWrite: sub-agents work in a copy that shares this project's .git
     const sbxNoted = new Set();
-    const onSandbox = (w) => { // one note per reason per session: the user sees when (and why) the engine is fenced in
-      const key = w && w.sandbox ? "on:" + w.sandbox.reason + ":" + w.sandbox.writable : w && w.why && sandboxMode === "always" ? "why:" + w.why : ""; // auto falls back quietly where Landlock is missing (macOS, Windows); only an explicit "always" warns
-      if (!key || sbxNoted.has(key)) return; sbxNoted.add(key);
+    const sbxNote = (key, text) => { // once a session
+      if (sbxNoted.has(key)) return; sbxNoted.add(key);
       let at = activeBlock ? transcript.lastIndexOf(activeBlock) : -1; if (at > 0 && transcript[at - 1] && transcript[at - 1].role === "user") at--; // above this turn's prompt, not under its answer (and an interrupted empty turn still pops cleanly)
-      transcript.splice(at >= 0 ? at : transcript.length, 0, { role: "system", text: w.sandbox
-        ? "sandbox on (" + w.sandbox.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (w.sandbox.writable ? ", and writes only this project, the temp dir and its own state." : ", and can't write this project.") + gray(" Network stays open. /sandbox to change.")
-        : yellow("sandbox unavailable: " + w.why) + gray(" — this engine runs unsandboxed. /sandbox off hides this note.") });
+      transcript.splice(at >= 0 ? at : transcript.length, 0, { role: "system", text }); renderSoon();
     };
+    const onSandbox = (w) => { // the user sees when (and why) the engine is fenced in
+      const sb = w.sandbox;
+      if (!sb) { if (w.why && sandboxMode === "always") sbxNote("why:" + w.why, yellow("sandbox unavailable: " + w.why) + gray(" — this engine runs unsandboxed. /sandbox off hides this note.")); return; } // auto falls back quietly where Landlock is missing (macOS, Windows); only an explicit "always" warns
+      sbxNote("on:" + sb.reason + ":" + sb.writable, "sandbox on (" + sb.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (sb.writable ? ", and writes only this project, the temp dir and its own state." : ", and can't write this project.") + (sb.sockets ? "" : " It can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus.") + gray(" Network stays open. /sandbox to change."));
+      if (engine === "codex" && !sb.writable) sbxNote("codex", yellow("Codex can't run commands in plan mode while the sandbox is on: ") + "its own sandbox doesn't start inside this one, and Codex doesn't say so. To allow them: leave plan mode (shift+tab)."); // mount() is refused under Landlock
+      if (sb.warn) sbxNote("warn", yellow("the sandbox is on, but not complete: " + sb.warn + ". The AI can still reach Docker, ssh-agent, gpg-agent, systemd and D-Bus, which act outside the sandbox."));
+    };
+    const onBlocked = (what) => {
+      const steps = [mode === 2 ? "leave plan mode (shift+tab)" : "", _untrustedRepoConfig ? "run /trust if you trust this repo" : "", sandboxMode === "always" ? "set /sandbox auto" : ""].filter(Boolean);
+      sbxNote("blocked:" + what, yellow("the sandbox blocked " + what + ".") + " It works outside the sandbox, so the AI can't use it here." + (steps.length ? " To allow it: " + steps.join(", and ") + "." : ""));
+    };
+    Sandbox.screen(sbxOpts);
     { const again = notSignedIn(); if (again) { transcript.push({ role: "system", text: again }); nexusLogout(); } } // said once
     if (settingsStore.corrupt) transcript.push({ role: "system", text: "your settings file (~/.nexus/settings.json) was unreadable, so Nexus started with defaults. The old file was kept as " + settingsStore.corrupt + " — fix it and copy it back to restore your settings." });
     // Signed in to Darknode: let the site owner's admin panel count this account as a Nexus user
@@ -4083,6 +4096,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const handleBridgeAsk = async (req) => {
       const q = String((req && req.question) || "");
       if (!q) return { skipped: true };
+      if (deferredAsks.length >= 5) throw new Error("five questions are already waiting for the user");
       deferredAsks.push(req);
       if (deferredAsks.length === 1) showDeferredAsk();
       return { deferred: true };
@@ -4092,7 +4106,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       const q = String(req.question);
       const line = { role: "system", text: gray("the model asked: ") + oneline(q, 60) + gray("  · answer whenever you are ready") }; transcript.push(line); render();
       const next = () => { deferredAsks.shift(); showDeferredAsk(); };
-      answerBridgeAsk(req, q, askUser).then((r) => {
+      answerBridgeAsk(req, q, (text, opts, extra) => askUser(text, opts, Object.assign({ from: "the AI asks" }, extra))).then((r) => {
         const a = AskDefer.answerText(r);
         const i = transcript.indexOf(line); // a new object: lines are cached per message and by the last message only
         if (i >= 0) transcript[i] = { role: "system", text: gray("asked: ") + oneline(q, 50) + gray("  → ") + (a != null ? oneline(a, 50) : gray("dismissed, nothing sent")) };
@@ -4114,7 +4128,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // path for claude's --mcp-config, or null if the bridge couldn't open.
     const engineMcpServers = (readonly) => {
       const b = ensureAskBridge(); if (!b) return null;
-      try { return buildEngineMcpServers({ sockPath: b.sockPath, askMcpPath: ASK_MCP_PATH, userServers: loadMcpConfig(cwd) || {}, readonly: !!readonly, browser: web.context(cwd) }); } catch (_) { return null; }
+      try { return buildEngineMcpServers({ sockPath: b.sockPath, askMcpPath: ASK_MCP_PATH, userServers: loadMcpConfig(cwd) || {}, readonly: !!readonly, sandboxed: Sandbox.on(), browser: web.context(cwd) }); } catch (_) { return null; }
     };
     const engineMcpConfigPath = (readonly) => { const servers = engineMcpServers(readonly); if (!servers) return null; try { return writeMcpConfigFile(ensureNexusDir(cwd), servers); } catch (_) { return null; } };
     // Per-engine injection of the ask bridge for the CLI engines (claude uses
@@ -4157,8 +4171,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const acpEngineTurn = (L, mdl, fallback, T) => {
       const { block, textItem, stat, relOf, finish, promptText } = T;
       const eng = ENGINES[engine], plan = mode === 2, sb = sbxOpts();
-      const _env = web.env(Object.assign({}, process.env, L.env)), w = sb ? Sandbox.prepare(L.cmd, L.args, _env, Object.assign({ cwd }, sb)) : { cmd: L.cmd, args: L.args, env: _env, sandbox: null };
-      if (sb) onSandbox(w);
+      const _env = web.env(Object.assign({}, process.env, L.env)), w = Sandbox.prepare(L.cmd, L.args, _env, Object.assign({ cwd }, sb || { setting: "off" }));
       const cards = new Map();
       const tcPath = (tc) => (tc.locations && tc.locations[0] && tc.locations[0].path) || (tc.input && typeof tc.input === "object" && (tc.input.path || tc.input.filePath || tc.input.filepath || tc.input.file_path)) || "";
       const tcLabel = (tc) => { const cmd = Acp.commandOf(tc), p = tcPath(tc); return (ACP_KIND[tc.kind] || "Tool") + "(" + oneline(String(tc.kind === "execute" && cmd ? cmd : p ? relP(p) : tc.title || ""), Math.max(30, cols() - 30)) + ")"; };
@@ -4206,7 +4219,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         onText: (t) => { textItem().full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onThought: (t) => { let last = block.items[block.items.length - 1]; if (!last || last.type !== "thinking") { last = { type: "thinking", full: "" }; block.items.push(last); } last.full += t; sess.liveOut += Math.ceil(t.length / 4); renderSoon(); },
         onTool: (tc) => { cardOf(tc).label = tcLabel(tc); render(); },
-        onToolUpdate: (tc) => { const c = cardOf(tc); c.label = tcLabel(tc); if (tc.input) c.input = tc.input; if (tc.status === "completed" || tc.status === "failed") { settle(c, tc.status === "completed", tc.text || (typeof tc.output === "string" ? tc.output : "")); if (tc.status === "completed") touchFiles(tc); } renderSoon(); },
+        onToolUpdate: (tc) => { const c = cardOf(tc); w.see(tc.text || (typeof tc.output === "string" ? tc.output : "")); c.label = tcLabel(tc); if (tc.input) c.input = tc.input; if (tc.status === "completed" || tc.status === "failed") { settle(c, tc.status === "completed", tc.text || (typeof tc.output === "string" ? tc.output : "")); if (tc.status === "completed") touchFiles(tc); } renderSoon(); },
         onWrite: (real) => { stat.files.add(base(real)); const r = relOf(real); if (r) stat.paths.add(r); },
         onUsage: (u) => { if (u && u.size) sess.ctxWindow = u.size; },
       }).then((r) => {
@@ -4231,7 +4244,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     // idle refresh for the prompt-cache chip: re-render only when its text changes (minute steps, then seconds in the last minute)
     // Everything a claude launch depends on besides the prompt. Keep-warm rebuilds it to check
     // that the next real message would still match the cached prefix it is about to refresh.
-    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd && !repoGuard("claude", cwd).on ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined, sandbox: sbxOpts() || undefined });
+    const claudeOpts = (resume) => ({ resume, model: cowork.on ? cowork.strong : ((sess.userModel && sess.model && sess.model !== engine) ? sess.model : undefined), small: cowork.on && cowork.weakKind === "claude" ? cowork.weak : undefined, effort: effort || undefined, cheap: !!(cacheOn && tightEdits && cheapSide), skillOverrides: cacheOn && tightEdits && cheapSide ? Cheap.overridesFor(NHOME, cwd) : null, appendSystemPrompt: require("./lib/nexus/bg-cutoff").HOST_NOTE + "\n" + ((nexusMd && !repoGuard("claude", cwd).on ? "Project (.nexus/NEXUS.md):\n" + nexusMd.slice(0, 1000) : "") + (tightEdits ? "\n" + TIGHT_DIR : "") + (minimizeCalls ? "\nMinimize tool calls: chain shell commands, read only needed lines, never re-read after write. 2-5 calls for simple tasks." : "") + (lean ? "\nTerse output, no preamble." : "") + (styleDir(style) ? "\n" + styleDir(style) : "") + policyPrompt() + ASK_ENGINE_NOTE) || undefined, mcpConfigPath: engineMcpConfigPath(mode === 2), readonly: mode === 2, fallbackModel: fallback || undefined, maxBudgetUsd: costCap ? Math.max(0.01, costCap - sess.cost).toFixed(2) : undefined, disallow: mode === 2 ? READONLY_TOOLS : undefined });
     // /cheap keep-warm: refresh a 1-hour cache just before it expires while you are away
     const keepWarm = () => {
       if (warming || !lastClaudeOpts || !Cheap.keepWarmDue({ cheap: !!(cacheOn && tightEdits && cheapSide), engine, sid: claudeSid, busy, lastAt: cacheWarm.lastAt, ttl: cacheWarm.ttl, now: Date.now(), lastHumanAt: lastAskAt, ctxTok: sess.ctxUsed })) return;
@@ -4568,7 +4581,6 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         lastAskAt = Date.now();
         runClaudeStream(promptText, cwd, cont, {
           onInit: (ev) => { if (ev.model) sess.model = ev.model; if (ev.session_id) claudeSid = ev.session_id; },
-          onSandbox,
           onRateLimit: (info) => { rate = info; },
           onThinking: (t, pid) => { const sa = subAgentOf(pid), tg = sa ? sa.items : block.items; let last = tg[tg.length - 1]; if (!last || last.type !== "thinking") { last = { type: "thinking", full: "" }; tg.push(last); } last.full += t; if (!anyDelta) bumpLive(t); renderSoon(); },
           onText: (t, pid) => { const sa = subAgentOf(pid); if (sa) { let last = sa.items[sa.items.length - 1]; if (!last || last.type !== "text") { last = { type: "text", full: "", shown: 0 }; sa.items.push(last); } last.full += t; last.shown = last.full.length; } else textItem().full += t; if (!anyDelta) bumpLive(t); renderSoon(); },
@@ -4621,7 +4633,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               renderSoon();
             })
           : ((chunk) => { textItem().full += chunk; sess.liveOut += Math.ceil(chunk.length / 4); renderSoon(); });
-        runEngineTask(engine, promptText, cwd, mode !== 2, cont, onChunk, ctl, mdl, undefined, Object.assign({}, mode === 2 ? Object.assign({}, engineMcpLaunch(engine, true), { readonly: true }) : engineMcpLaunch(engine), { sandbox: sbxOpts() || undefined, onSandbox })).then((res) => {
+        runEngineTask(engine, promptText, cwd, mode !== 2, cont, onChunk, ctl, mdl, undefined, Object.assign({}, mode === 2 ? Object.assign({}, engineMcpLaunch(engine, true), { readonly: true }) : engineMcpLaunch(engine))).then((res) => {
           const raw = res.output || "";
           let display = raw, inD, outD;
           if (jsonProto) {
@@ -4796,8 +4808,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               else if (name === "edit_file") { const fp = path.resolve(cwd, a.path); if (fs.existsSync(fp) && !fileGuard.hasSeen(fp)) throw new Error(unreadEditError(a.path)); const _rd = readEditable(fp, a.path); if (_rd.error) throw new Error(_rd.error); const t = _rd.text; const r = applyEditsFlexible(t, [{ find: a.find, replace: a.replace, replaceAll: a.replace_all || a.replaceAll }]); const _sec = (r.ok && policy.blockSecrets) ? scanSecrets(String(a.replace == null ? "" : a.replace)) : []; if (!r.ok) result = { error: r.error }; else if (_sec.length) { result = { error: "BLOCKED by policy: edit would introduce " + _sec.join(", ") }; blocked = true; } else if (r.content === t) { result = { ok: true, note: "no change — find and replace are identical, nothing was written" }; } else { fs.writeFileSync(fp, r.content); delete readCache[fp]; fileGuard.recordWrite(fp, r.content); invalidateRepoMap(); result = Object.assign({ ok: true }, changedRegion(t, r.content) || {}); if (r.applied[0] && r.applied[0].mode === "flexible") result.note = r.applied[0].fixed ? "matched after dropping the " + r.applied[0].fixed + " your find carried (the file has none) - check the lines above" : "matched ignoring whitespace/indentation — the change was re-indented to fit; check the lines above"; } }
               else if (name === "multi_edit" || name === "multiedit") { const fp = path.resolve(cwd, a.path); if (fs.existsSync(fp) && !fileGuard.hasSeen(fp)) throw new Error(unreadEditError(a.path)); const _rd = readEditable(fp, a.path), t = _rd.error ? null : _rd.text; if (t == null) result = { error: _rd.error }; else { const edits = (a.edits || a.changes || []).map((e) => ({ find: e.find || e.old || e.search, replace: e.replace == null ? (e.new == null ? "" : e.new) : e.replace, replaceAll: e.replace_all || e.replaceAll })); const r = applyEditsFlexible(t, edits); if (!r.ok) result = { error: r.error }; else { const sec = policy.blockSecrets ? scanSecrets(edits.map((e) => String(e.replace == null ? "" : e.replace)).join("\n")) : []; /* only the NEW text — a secret-shaped value already in the file is not introduced by this edit */ if (sec.length) { result = { error: "BLOCKED by policy: edit would introduce " + sec.join(", ") }; blocked = true; } else if (r.content === t) { result = { ok: true, note: "no change — every edit was a no-op, nothing was written" }; } else { fs.writeFileSync(fp, r.content); delete readCache[fp]; fileGuard.recordWrite(fp, r.content); invalidateRepoMap(); result = Object.assign({ ok: true, edits: r.applied.length, flexible: r.applied.filter((x) => x.mode === "flexible").length }, changedRegion(t, r.content, 16) || {}); } } } }
               else if (name === "apply_patch" || name === "patch") { const diff = a.patch || a.diff || a.content || a.input || ""; const filesP = parsePatch(diff); if (!filesP.length) result = { error: "no hunks parsed from the patch (need a unified diff with @@ hunks, or a *** Begin Patch envelope)" }; else { let failed = null; const planW = []; for (const f of filesP) { if (!f.file) { failed = "a hunk had no target file (need --- a/path / +++ b/path headers)"; break; } const rp = path.resolve(cwd, f.file); const rel = path.relative(cwd, rp); if (rel.startsWith("..") || path.isAbsolute(rel) || !Jail.resolveInJail(f.file, cwd).inside) { failed = f.file + ": path escapes the workspace"; break; } const pc = policyCheck(policy, { type: "edit", path: f.file }); if (!pc.allow) { failed = f.file + ": blocked by policy — " + pc.reason; break; } if (f.op === "delete" || f.op === "move") { failed = f.file + ": the patch " + (f.op === "delete" ? "deletes this file" : "moves it to " + f.to) + " - apply_patch only edits and creates files; use " + (f.op === "delete" ? "delete{path}" : "move{from,to} first, then patch the new path") + " (nothing was applied)"; break; } let cont = ""; if (fs.existsSync(rp)) { if (f.op !== "add" && !fileGuard.hasSeen(rp)) { failed = f.file + ": " + unreadEditError(f.file); break; } const _rd = readEditable(rp, f.file); if (_rd.error) { failed = f.file + ": " + _rd.error; break; } cont = _rd.text; } const ap = f.op === "add" ? (cont ? { ok: false, error: "already exists, but the patch creates it as a new file (*** Add File or --- /dev/null) - send update hunks instead" } : { ok: true, content: f.hunks.length ? f.hunks[0].after.join("\n") + (f.hunks[0].noEol ? "" : "\n") : "" }) : applyHunks(cont, f.hunks); if (!ap.ok) { failed = f.file + ": " + ap.error; break; } if (policy.blockSecrets) { const added = f.hunks.map((h) => { const had = new Set(h.before); return h.after.filter((l) => !had.has(l)).join("\n"); }).join("\n"); const _ps = scanSecrets(added); if (_ps.length) { failed = f.file + ": patch would introduce " + _ps.join(", "); break; } } /* only ADDED lines — an existing secret-shaped value is not introduced by this patch */ planW.push({ rp, file: f.file, content: ap.content, before: cont }); } if (failed) { result = { error: failed }; if (/blocked by policy|secret/.test(failed)) { blocked = true; } } else { for (const p of planW) { fs.mkdirSync(path.dirname(p.rp), { recursive: true }); fs.writeFileSync(p.rp, p.content); delete readCache[p.rp]; fileGuard.recordWrite(p.rp, p.content); stat.files.add(base(p.file)); const rr = relOf(p.file); if (rr) stat.paths.add(rr); } invalidateRepoMap(); result = { ok: true, files: planW.map((p) => p.file) }; if (planW.length === 1) Object.assign(result, changedRegion(planW[0].before, planW[0].content, 16) || {}); else { result.changed = {}; for (const p of planW) { const cr = changedRegion(p.before, p.content); if (cr) result.changed[p.file] = "lines " + cr.lines; } } } } }
-              else if (name === "run_command") { const r = await coderShell(a.command, cwd, { ctl, sandbox: sbxOpts() || undefined, onSandbox, timeoutMs: (require("./lib/nexus/wait-for").parseSecs(a.timeout_s) * 1000) || undefined, onData: (d) => Tail.pushTail(card.live || Object.defineProperty(card, "live", { value: Tail.createTail(), configurable: true }).live, d) /* non-enumerable: never written to session.json */ }); delete card.live; const _out = compactOutput(r.output, lean ? 2000 : (trimOutput ? 4000 : 1e9)); const _d = diagnose(_out, r.code, a.command); result = { code: r.code, output: _out + diagAnnotate(_d) }; if (_d) result.diagnosis = _d.category; }
-              else if (name === "run_background") { let held; if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else if ((held = await Web.host().check(a.command)).deny) result = { error: held.deny }; else { const p = _cp.spawn(process.platform === "win32" ? "cmd" : "sh", process.platform === "win32" ? ["/c", a.command] : ["-c", a.command], { cwd, env: Web.host().env(), detached: process.platform !== "win32" }); const id = bgJobs.start(a.command, p, Date.now()); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => bgJobs.append(id, d)); p.stderr && p.stderr.on("data", (d) => bgJobs.append(id, d)); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
+              else if (name === "run_command") { const r = await coderShell(a.command, cwd, { ctl, timeoutMs: (require("./lib/nexus/wait-for").parseSecs(a.timeout_s) * 1000) || undefined, onData: (d) => Tail.pushTail(card.live || Object.defineProperty(card, "live", { value: Tail.createTail(), configurable: true }).live, d) /* non-enumerable: never written to session.json */ }); delete card.live; const _out = compactOutput(r.output, lean ? 2000 : (trimOutput ? 4000 : 1e9)); const _d = diagnose(_out, r.code, a.command); result = { code: r.code, output: _out + diagAnnotate(_d) }; if (_d) result.diagnosis = _d.category; }
+              else if (name === "run_background") { let held; if (!a.command || typeof a.command !== "string") { result = { error: "run_background needs a non-empty command string" }; } else if ((held = await Web.host().check(a.command)).deny) result = { error: held.deny }; else { const win = process.platform === "win32", w = Sandbox.prepare(win ? "cmd" : "sh", [win ? "/c" : "-c", a.command], Web.host().env(), Object.assign({ cwd }, sbxOpts() || { setting: "off" })); const p = _cp.spawn(w.cmd, w.args, { cwd, env: w.env, detached: !win }); const id = bgJobs.start(a.command, p, Date.now()); /* own process group → stop kills the whole tree (npm → node), not just sh */ p.stdout && p.stdout.setEncoding("utf8"); p.stderr && p.stderr.setEncoding("utf8"); /* a multi-byte char split across chunks became two U+FFFD */ p.stdout && p.stdout.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.stderr && p.stderr.on("data", (d) => { w.see(d); bgJobs.append(id, d); }); p.on("close", (code, sig) => bgJobs.finish(id, code, sig)); p.on("error", (e) => { bgJobs.append(id, "spawn error: " + e.message); bgJobs.finish(id, 1); }); result = { ok: true, jobId: id, status: "running", hint: "poll it with check_background{id:'" + id + "'}, stop it with stop_background{id:'" + id + "'}" }; } }
               else if (name === "check_background") { if (a.id || a.job) { a.id = a.id || a.job; const j = bgJobs.get(a.id); if (!j) result = { error: "no such job " + a.id + bgJobs.known() }; else if (a.full) { result = { id: j.id, status: j.status, code: j.code, output: compactOutput(collapseRepeats(bgJobs.tail(a.id, 6000)).text, 4000) }; bgJobs.readNew(a.id); } else {
                 // only what the agent hasn't seen yet — re-sending the same tail on every poll is pure waste
                 const nw = bgJobs.readNew(a.id); const txt = compactOutput(collapseRepeats(nw.text).text, 4000);
@@ -4819,7 +4831,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
               }
               else if (name === "stop_background") { const _k = bgJobs.key(a.id || a.job); const _j = _k && bgJobs.get(_k); if (!_j) result = { error: (a.id || a.job ? "no such job " + (a.id || a.job) : "stop_background needs a job id") + bgJobs.known() }; else { const _was = _j.status; bgJobs.stop(_k); result = _was === "running" ? { ok: true, stopped: _k, note: "killed with its child processes" } : { ok: true, stopped: _k, note: "it had already " + (_was === "done" ? "exited (code " + _j.code + ")" : _was) }; } }
               else if (name === "spawn_agents") { const tasks = (a.tasks || []).map(String).filter(Boolean).slice(0, 8); const actls = tasks.map(() => makeCtl()); const regs = tasks.map((tk, i) => addAgent(tk, { native: engine !== "claude", engine, ctl: actls[i] })); render(); const outs = await runSubagents(engine, tasks, cwd, mdl, (i, phase, out) => { if (phase === "done" && regs[i].status === "run") finishAgent(regs[i], /^error:/.test(String(out || "")) ? "fail" : "ok", out); render(); }, ctl, undefined, actls); regs.forEach((rg, i) => { if (rg.status === "run") finishAgent(rg, "ok", outs[i]); }); result = { agents: outs.map((o2, i) => ({ task: tasks[i], result: (o2 || "").slice(0, 1500) })) }; }
-              else if (String(name).startsWith("mcp__")) { const srv = mcpServers.find((s) => !s.error && String(name).slice(5).startsWith(s.name + "__")); if (!srv) result = { error: "MCP tool not connected: " + name }; else { const tool = String(name).slice(5 + srv.name.length + 2); const { __act: _, ...sent } = a; /* ours: strict servers refuse unknown keys */ const r = await srv.call("tools/call", { name: tool, arguments: sent }, 600000); /* 20 s is the handshake limit; a real tool (browser, query, build) can take minutes */ result = r && r.isError ? { error: resultText(r.content || "MCP tool failed") } : { content: resultText((r && r.content) || r) }; } } // isError: the tool ran and failed - the model must not read it as a success
+              else if (String(name).startsWith("mcp__")) { const srv = mcpServers.find((s) => !s.error && String(name).slice(5).startsWith(s.name + "__")); if (!srv) result = { error: "MCP tool not connected: " + name }; else if (srv.web && Sandbox.on()) { onBlocked("the AI's browser"); result = { error: BROWSER_OFF }; } else { const tool = String(name).slice(5 + srv.name.length + 2); const { __act: _, ...sent } = a; /* ours: strict servers refuse unknown keys */ const r = await srv.call("tools/call", { name: tool, arguments: sent }, 600000); /* 20 s is the handshake limit; a real tool (browser, query, build) can take minutes */ result = r && r.isError ? { error: resultText(r.content || "MCP tool failed") } : { content: resultText((r && r.content) || r) }; } } // isError: the tool ran and failed - the model must not read it as a success
               else if (name === "discover") { result = { tools: discoverTools(a.query || a.q || "", TOOL_CATALOG.concat(mcpToolList().map((m) => [m.full, m.desc]))) }; }
               else if (name === "repo_map" || name === "repomap" || name === "map") { const rm = getRepoMap({ fresh: !!a.fresh }); result = rm && rm.map ? { map: rm.text, files: rm.map.fileCount, symbols: rm.map.symbolCount } : { error: "could not build a repo map here" }; }
               else if (name === "find_symbol" || name === "symbol" || name === "goto") { const rm = getRepoMap(); const q = a.name || a.symbol || a.query || a.q || ""; const hits = rm && rm.map ? findSymbol(rm.map, q, { limit: 20 }) : []; result = hits.length ? { symbol: q, definitions: hits } : { symbol: q, definitions: [], note: "no definition found in the repo map — try search{pattern} for usages" }; }
@@ -5921,10 +5933,10 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const a = Sandbox.normMode(arg);
         if (a) { sandboxMode = a; saveSetting("sandbox", a); sbxNoted.clear(); }
         const pb = Sandbox.probe();
-        const what = sandboxMode === "always" ? "every engine turn is sandboxed (external engines, and the local agent's run_command)" : sandboxMode === "auto" ? "plan-mode turns and untrusted repos are sandboxed" : "engines run unsandboxed";
+        const what = sandboxMode === "always" ? "every engine turn is sandboxed (external engines, and the local agent's commands)" : sandboxMode === "auto" ? "plan-mode turns and untrusted repos are sandboxed" : "engines run unsandboxed";
         transcript.push({ role: "system", text: (a ? "sandbox set to " : "sandbox is ") + cyan(sandboxMode) + " — " + what + "\n"
           + (pb.ok ? "  " + green("available") + gray(" (Landlock ABI " + pb.abi + ")") : "  " + yellow("unavailable here: " + pb.why) + gray(" — engines run unsandboxed"))
-          + "\n" + gray("  sandboxed engines can read the system but not ~/.ssh, cloud/CLI tokens, browser profiles or shell history,\n  and write only the project (not in plan mode), the temp dir and their own state. Network stays open.")
+          + "\n" + gray("  sandboxed engines can read the system but not ~/.ssh, cloud/CLI tokens, browser profiles or shell history,\n  and write only the project (not in plan mode), the temp dir and their own state. Network stays open.\n  " + (pb.noSockets ? "not blocked here: Docker, ssh-agent, gpg-agent, systemd, D-Bus (" + pb.noSockets + ")" : "they can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus, or open a browser"))
           + (a ? "" : "\n" + gray("  usage: /sandbox auto|always|off")) });
       }
       else if (cmd === "/acp") {
@@ -6261,11 +6273,11 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       // attest: capability manifest from the hash-chained audit log (what this run touched + chain verdict).
       else if (cmd === "/attest") { deviceTool("attest", {}, cwd).then((r) => { transcript.push({ role: "system", text: formatToolLines("attest", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "attest failed: " + (e && e.message || e) }); render(); }); }
       // bisect: binary-search the per-turn checkpoint timeline to the exact turn that broke the test.
-      else if (cmd === "/bisect") { transcript.push({ role: "system", text: "bisecting the checkpoint timeline" + (argstr ? " with '" + argstr + "'" : " (auto-detecting the test command)") + "... (this re-runs the test at each probe; usage: /bisect [test command])" }); render(); deviceTool("bisect", { test: argstr || undefined }, cwd).then((r) => { if (r && typeof r.error === "string" && /^no test command/.test(r.error)) r = Object.assign({}, r, { error: "no test command to bisect with — run /bisect <test command> (e.g. /bisect npm test), or add a test script the project can detect" }); /* the tool's own message names the agent-tool syntax */ transcript.push({ role: "system", text: formatToolLines("bisect", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "bisect failed: " + (e && e.message || e) }); render(); }); }
+      else if (cmd === "/bisect") { transcript.push({ role: "system", text: "bisecting the checkpoint timeline" + (argstr ? " with '" + argstr + "'" : " (auto-detecting the test command)") + "... (this re-runs the test at each probe; usage: /bisect [test command])" }); render(); deviceTool("bisect", { test: argstr || undefined }, cwd, { sandbox: null }).then((r) => { if (r && typeof r.error === "string" && /^no test command/.test(r.error)) r = Object.assign({}, r, { error: "no test command to bisect with — run /bisect <test command> (e.g. /bisect npm test), or add a test script the project can detect" }); /* the tool's own message names the agent-tool syntax */ transcript.push({ role: "system", text: formatToolLines("bisect", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "bisect failed: " + (e && e.message || e) }); render(); }); }
       // whatbroke: instant static "git blame for the agent's turns" (no re-run); explain-break tool.
-      else if (cmd === "/whatbroke") { transcript.push({ role: "system", text: "correlating the failing test to the turns that changed the implicated files" + (argstr ? " (running '" + argstr + "' to capture the failure)" : "") + "... (usage: /whatbroke [test command])" }); render(); deviceTool("explain_break", { test: argstr || undefined }, cwd).then((r) => { transcript.push({ role: "system", text: formatToolLines("whatbroke", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "whatbroke failed: " + (e && e.message || e) }); render(); }); }
+      else if (cmd === "/whatbroke") { transcript.push({ role: "system", text: "correlating the failing test to the turns that changed the implicated files" + (argstr ? " (running '" + argstr + "' to capture the failure)" : "") + "... (usage: /whatbroke [test command])" }); render(); deviceTool("explain_break", { test: argstr || undefined }, cwd, { sandbox: null }).then((r) => { transcript.push({ role: "system", text: formatToolLines("whatbroke", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "whatbroke failed: " + (e && e.message || e) }); render(); }); }
       // shrink: delta-debug (ddmin) the agent's edits to the minimal subset of files that still breaks it.
-      else if (cmd === "/shrink") { transcript.push({ role: "system", text: "delta-debugging the changed files to the minimal breaking set" + (argstr ? " with '" + argstr + "'" : " (auto-detecting the test command)") + "... (usage: /shrink [test command])" }); render(); deviceTool("shrink", { test: argstr || undefined }, cwd).then((r) => { transcript.push({ role: "system", text: formatToolLines("shrink", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "shrink failed: " + (e && e.message || e) }); render(); }); }
+      else if (cmd === "/shrink") { transcript.push({ role: "system", text: "delta-debugging the changed files to the minimal breaking set" + (argstr ? " with '" + argstr + "'" : " (auto-detecting the test command)") + "... (usage: /shrink [test command])" }); render(); deviceTool("shrink", { test: argstr || undefined }, cwd, { sandbox: null }).then((r) => { transcript.push({ role: "system", text: formatToolLines("shrink", r).join("\n") }); render(); }).catch((e) => { transcript.push({ role: "system", text: "shrink failed: " + (e && e.message || e) }); render(); }); }
       else if (cmd === "/init") { try { const dir = ensureNexusDir(cwd); const md = path.join(dir, "NEXUS.md"), cfg = path.join(dir, "config.json"); const made = []; if (!fs.existsSync(md)) { fs.writeFileSync(md, "# Nexus project instructions\n\nNexus loads this file every session.\n\n## Project\n- (describe your project)\n\n## Conventions\n- (style, patterns to follow)\n\n## Build / run / test\n- (commands)\n"); made.push("NEXUS.md"); } if (!fs.existsSync(cfg)) { fs.writeFileSync(cfg, JSON.stringify({ engine, model: "" }, null, 2) + "\n"); made.push("config.json"); } secureNexus(cwd); if (gitignoreNexus(cwd)) made.push(".gitignore"); transcript.push({ role: "system", text: made.length ? "initialized .nexus/ (" + made.join(", ") + ") — edit NEXUS.md to give Nexus project context" : ".nexus/ already exists" }); } catch (e) { transcript.push({ role: "system", text: "init failed: " + e.message }); } }
       else if (cmd === "/login") {
         const a0 = (arg || "").trim();

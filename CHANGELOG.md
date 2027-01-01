@@ -6,6 +6,18 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- `/sandbox` on screen now also closes Unix sockets and `io_uring`, in plan mode, in
+  repos you haven't trusted and with `/sandbox always`. Before, an AI in the sandbox could
+  still use `ssh-agent`, Docker, `gpg-agent`, systemd and D-Bus. Nexus says once what was
+  blocked and what allows it. `docs/NEXUS.md` lists what stops working for each engine.
+- Commands and background jobs of a local model run in the sandbox too. Its `sessions` and
+  browser tools are off there.
+- The question popup and the silent browser use a port on `127.0.0.1` with a random token
+  for each run. The AI can ask you something there, and nothing else.
+- The question popup now works with Gemini, and with Claude Code in plan mode.
+- Fixed: with opencode or Gemini, a command that had `ask_user` in its text ran without
+  approval, also in plan mode and past your deny rules.
+- The first run of opencode or Aider in the sandbox no longer fails on missing folders.
 - `nexus --print --sandbox "task"` fences the AI in for one run: it can write only the
   project, caches and its own folders, can't read your keys and tokens, and can't reach
   `ssh-agent`, Docker or `systemctl --user`. If the sandbox can't hold the run, nothing

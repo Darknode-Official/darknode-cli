@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Nexus engine sandbox launcher (Linux Landlock, unprivileged, no setuid).
 #
-#   python3 -I landlock.py --probe          -> prints the Landlock ABI, exit 0 (or exit 3 + reason)
+#   python3 -I landlock.py --probe          -> prints the Landlock ABI, exit 0 (or exit 3 + reason);
+#                                              a second line says why "unix": false can't be used here
 #   NEXUS_LL_POLICY='{"rw":[...],"ro":[...],"deny":[...]}' python3 -I landlock.py -- <cmd> [args...]
 #
 # Landlock is allow-list only: the child may read/execute paths under "ro", may also
@@ -54,11 +55,11 @@ def handled_for(level):
     return h
 
 
-def no_unix_sockets():
+def no_unix_sockets():  # -> "" or why it could not be done
     # machine -> (AUDIT_ARCH, number of socket(2)); io_uring_setup is 425 on both. io_uring could open one unseen.
     arch, sock = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}.get(os.uname().machine, (0, 0))
-    if not arch:
-        die("cannot close Unix sockets on this processor (%s)" % os.uname().machine)
+    if not arch or struct.calcsize("P") != 8:  # a 32-bit python would lock itself out
+        return "cannot close Unix sockets on this processor (%s)" % os.uname().machine
     LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
     ALLOW, EACCES, ENOSYS = 0x7FFF0000, 0x00050000 | 13, 0x00050000 | 38
     prog = [
@@ -71,7 +72,25 @@ def no_unix_sockets():
     code = ctypes.create_string_buffer(b"".join(struct.pack("=HBBI", *i) for i in prog))
     fprog = ctypes.create_string_buffer(struct.pack("HP", len(prog), ctypes.addressof(code)))
     if libc.prctl(22, 2, fprog, 0, 0) != 0:  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
-        die("could not close Unix sockets (errno %d)" % ctypes.get_errno())
+        return "could not close Unix sockets (errno %d)" % ctypes.get_errno()
+    return ""
+
+
+def try_no_unix_sockets():  # for --probe: really do it, in a child, and see that a socket is refused
+    r, w = os.pipe()
+    if os.fork() == 0:
+        try:
+            libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+            why = no_unix_sockets()
+            if not why and (libc.socket(1, 1, 0) != -1 or ctypes.get_errno() != 13):
+                why = "closing Unix sockets has no effect here"
+            os.write(w, (why or "ok").encode())
+        finally:
+            os._exit(0)
+    os.close(w)
+    got = os.read(r, 500).decode()
+    os.wait()
+    return "" if got == "ok" else got or "could not close Unix sockets"
 
 
 def norm(p):
@@ -90,6 +109,7 @@ def main():
         if not level:
             die("Landlock is not enabled in this kernel")
         print(level)
+        print(try_no_unix_sockets())
         return
     try:
         sep = sys.argv.index("--")
@@ -172,7 +192,9 @@ def main():
         die("landlock_restrict_self failed (errno %d)" % ctypes.get_errno())
     os.close(fd)
     if pol.get("unix") is False:
-        no_unix_sockets()
+        why = no_unix_sockets()
+        if why:
+            die(why)
     os.environ["NEXUS_SANDBOXED"] = "landlock-%d" % level
     try:
         os.execvp(cmd[0], cmd)

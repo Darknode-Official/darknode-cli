@@ -525,10 +525,35 @@ Nexus classifies every `run_command` call:
 
 This is for the screen. For a script, see `nexus --print --sandbox` below.
 
-Linux only (needs Landlock and `python3`). A sandboxed engine cannot read
-`~/.ssh`, cloud and CLI tokens, browser profiles or shell history, and can write only
-the project (not in plan mode), the temp folder and its own state. The network stays
-open. Where Landlock is missing, turns run without it.
+Linux only (needs Landlock and `python3`). Where Landlock is missing, turns run without it.
+Inside it, the engine and everything it starts:
+
+- write only the project (not in plan mode), the temp folder, caches and the engines' own folders
+- can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
+- can't use Unix sockets or `io_uring`, so no Docker, `ssh-agent`, `gpg-agent`, systemd, D-Bus or tmux
+
+The network stays open, also to programs that listen on `127.0.0.1`. When something is
+blocked, Nexus says once what it was and what allows it: `/trust` in a repo you trust, or
+leaving plan mode. On a processor without a socket filter the rest of the sandbox stays on,
+and Nexus warns that it is not complete.
+
+What stops working inside it:
+
+| | |
+|---|---|
+| Every engine | Docker, pushing with `ssh-agent`, signing with GPG, `systemctl`, desktop notifications, a local database reached by its socket, the AI's browser. Also `tsx` (use `node --import tsx`), `pm2` and Python's `multiprocessing.Manager` |
+| Claude Code | nothing more |
+| Codex | runs no commands in plan mode: its own sandbox can't start inside this one |
+| opencode | nothing more |
+| Gemini | nothing more. It shows no question popup in plan mode or in a folder it doesn't trust, and none with `/acp off` |
+| Aider | nothing more. It has no question popup |
+| A local model | the `sessions` and browser tools, because they work outside the sandbox |
+
+What you type yourself (`!`, `/verify`, `/bisect`) is not sandboxed.
+
+**The question popup.** An engine asks you through a port on `127.0.0.1` with a new random
+token for each run. Nexus checks the token before it reads anything else. A message can only
+ask a question or show a link: it can't approve anything, run a command or open a page.
 
 ### nexus --print Never Asks
 
@@ -554,9 +579,9 @@ Inside it, the AI and everything it starts:
 - can't use Unix sockets, so no `ssh-agent`, Docker, `systemctl --user`, D-Bus or tmux
 
 What stops working: `gh`, pushing over SSH, signing with GPG, Docker, a browser, a local
-database reached by its socket, commits from a subfolder or a git worktree, installing for
-your whole account (`cargo`, `pnpm`, `pip --user`), and your own hooks if they write
-somewhere else.
+database reached by its socket, `tsx` and `pm2`, commits from a subfolder or a git
+worktree, installing for your whole account (`cargo`, `pnpm`, `pip --user`), and your own
+hooks if they write somewhere else.
 
 What it doesn't stop:
 
