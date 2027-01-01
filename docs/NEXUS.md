@@ -125,8 +125,8 @@ Toggle with **Shift+Tab** in the TUI.
 The approval prompt covers the local engine; engines on ACP ask for actions the guard
 flags or that leave the project. Claude Code, Codex, Aider and engines on the classic
 one-shot run do not stop to ask outside plan mode, so use plan mode, `/sandbox` or your
-own permission rules there. `nexus --print` never asks for approval, with any engine: use
-`--sandbox` with it (see [nexus --print](#nexus---print-never-asks)).
+own permission rules there. `nexus --print` never asks for approval, with any engine. In a
+folder you haven't trusted it runs in the sandbox (see [nexus --print](#nexus---print-never-asks)).
 
 ---
 
@@ -524,7 +524,7 @@ Nexus classifies every `run_command` call:
 /sandbox write <path>    open a folder or file for your own hooks (again: closes it)
 ```
 
-This is for the screen. For a script, see `nexus --print --sandbox` below.
+This is for the screen. For a script, see `nexus --print` below.
 
 Linux only (needs Landlock and `python3`). Where Landlock is missing, turns run without it.
 Inside it, the engine and everything it starts:
@@ -562,23 +562,38 @@ ask a question or show a link: it can't approve anything, run a command or open 
 ### nexus --print Never Asks
 
 ```
-nexus --print "task"             the AI acts without asking, as you
-nexus --print --sandbox "task"   the same, fenced in for this run
+nexus --print "task"                the AI acts without asking: in the sandbox, or as you
+                                    in a folder you trusted with /trust
+nexus --print --no-sandbox "task"   as you, in any folder
+nexus --print --sandbox "task"      in the sandbox in any folder, or not at all
 ```
 
 `--print` is for scripts, so there is nobody to ask. The AI can change files and run any
 command your account can. Only the local engine keeps back pushes, `sudo`, `rm -r` and
-global git config, unless you add `-y`. In a folder you haven't `/trust`ed, one line on
-stderr says so.
+global git config, unless you add `-y`.
 
-`--sandbox` is off unless you ask for it. It works for one run, also without `--print`, and
-`NEXUS_SANDBOX=off` doesn't undo it. If the sandbox can't hold the run, nothing starts and
-Nexus exits with 2. That is so on macOS and Windows, on a Linux without Landlock or `python3`,
-and when your home folder is inside the folder you run it in.
+**In a folder you haven't trusted**, the run is in the sandbox by itself, and one line on
+stderr says so. When something is blocked, Nexus names it. There are two ways out:
+
+- run `/trust` in Nexus in that folder, once. If the repo's own setup for an engine changes
+  later, it has to be trusted again
+- add `--no-sandbox` to the run
+
+`/sandbox off` and `NEXUS_SANDBOX=off` are for the screen and don't change this. It also counts
+for `nexus serve`, which starts `nexus --print` in the folder you started it in. `nexus -y "task"`
+without `--print` isn't changed.
+
+The sandbox needs Linux with Landlock and `python3`. On macOS, on Windows, on a Linux without
+them, and when your home folder is inside the folder you run it in, the run isn't limited, and
+one line on stderr says that and why.
+
+**With `--sandbox`** the run is in the sandbox in every folder, also in a trusted one and without
+`--print`. If the sandbox can't hold the run, nothing starts and Nexus exits with 2.
 
 Inside it, the AI and everything it starts:
 
-- write only the project, the temp folder and the engines' own folders
+- write only the project, the temp folder and the engines' own folders, also where you moved them
+  with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or the `XDG_` variables
 - can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
 - don't get tokens for git hosts and clouds from your environment, such as `GH_TOKEN` or
   `AWS_SECRET_ACCESS_KEY`. Keys for the model stay, also AWS or Google ones when Claude Code

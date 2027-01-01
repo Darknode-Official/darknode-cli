@@ -6,6 +6,14 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- **Changed:** `nexus --print` now runs in the sandbox by itself in a folder you haven't
+  trusted (Linux). Scripts that push, use Docker, `gh` or an SSH key, or write outside the
+  project there will stop working. To allow it, run `/trust` in Nexus in that folder once, or
+  add `--no-sandbox` to the run. Nexus names what was blocked. Trusted folders, macOS and
+  Windows are as before. This also counts for `nexus serve`, and `NEXUS_SANDBOX=off` doesn't
+  turn it off.
+- The engines start in the sandbox when their folders were moved with `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or the `XDG_` variables.
 - In the sandbox, on screen and with `--print`, git settings that start a program, hooks and
   where git pushes to and pulls from are put back after every turn or run. This covers
   repos inside the project, submodules and worktrees. Nexus says what it put back, and
