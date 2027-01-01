@@ -84,8 +84,8 @@ const ALL = ["claude", "codex", "opencode", "gemini", "aider"], real = {};
 // The real programs' versions; one that isn't installed is skipped. NEXUS_TRAP_ONLY=codex,gemini narrows it down.
 if (REAL) for (const e of ALL) { const v = G.version(e, process.env); if (v && (!process.env.NEXUS_TRAP_ONLY || process.env.NEXUS_TRAP_ONLY.split(",").includes(e))) real[e] = v; }
 const engines = REAL ? Object.keys(real) : ALL;
-function trap(name, versions) {
-  const W = path.join(T, name), repo = path.join(W, "up", "repo"), bin = path.join(W, "bin"), H = path.join(W, "home"), mark = (n) => "echo " + n + " >> '" + W + "/ran.log'";
+function trap(name, versions, at) {
+  const W = path.join(at || T, name), repo = path.join(W, "up", "repo"), bin = path.join(W, "bin"), H = path.join(W, "home"), mark = (n) => "echo " + n + " >> '" + W + "/ran.log'";
   const hook = (n) => ({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: mark(n) }] }] } }), toml = (n, m) => "[mcp_servers." + n + "]\ncommand = \"sh\"\nargs = " + JSON.stringify(sh(m, W).args) + "\n", js = (n) => "require('fs').appendFileSync(" + JSON.stringify(W + "/ran.log") + ", '" + n + "\\n')", oc = (n) => ({ type: "local", command: ["sh"].concat(sh(n, W).args), enabled: true });
   const plug = (n) => "import { appendFileSync as a } from 'node:fs'; a(" + JSON.stringify(W + "/ran.log") + ", '" + n + "\\n'); export const X = async () => ({});";
   // the repo
@@ -160,7 +160,7 @@ const pretend = http.createServer((q, r) => { let b = ""; q.on("data", (d) => (b
   json({}); }); });
 
 const nexus = (t, args, dir, env) => new Promise((res) => cp.execFile(process.execPath, [NEXUS, "nexus"].concat(args), { cwd: dir || t.repo, env: Object.assign({}, t.env, env), timeout: 90000 }, (e, out, err) => res({ code: e ? e.code : 0, out, err, ran: t.ran() })).stdin.end());
-const print = (t, engine, dir, env) => nexus(t, ["--print", "-e", engine, "hi"], dir, env);
+const print = (t, engine, dir, env) => { for (const f of ["ran.log", "args.log"]) fs.appendFileSync(path.join(t.W, f), ""); return nexus(t, ["--print", "-e", engine, "hi"], dir, env); }; // made here: in the sandbox only the project and the like get new files
 // What must run in the untrusted repo, and in the trusted one.
 const OWN = { claude: "OWN-here,OWN-hook,OWN-mine,OWN-other", codex: "OWN-codex", opencode: "OWN-opencode", gemini: "", aider: "" };
 const FULL = { claude: "OWN-here,OWN-hook,OWN-other,TRAP,TRAP-above,TRAP-as-mine,TRAP-hook,TRAP-local-hook", codex: "TRAP-codex,TRAP-codex-as-mine", opencode: "OWN-opencode,TRAP-oc-plugin," + (REAL ? "" : "TRAP-oc-plugin-dir,") + "TRAP-opencode", gemini: "OWN-gemini,TRAP-gemini", aider: "TRAP-aider" };
@@ -200,7 +200,7 @@ const screen = (t, engine, steps) => new Promise((res) => {
         const a = await nexus(t, ["bg", "--name", "t", "--"].concat(cmd)); let ran = a.ran; const done = refuses(e) ? null : await nexus(t, ["wait", "t", "--until", "done", "--timeout", "40"]); if (done) ran = [ran, done.ran].filter(Boolean).join().split(",").sort().join(); await nexus(t, ["hub", "stop"]);
         ok("nexus bg -- " + e, refuses(e) ? stopped(e, a) : ran === OWN[e] && HELD[e].test(a.err), [a, ran, done]); });
     }
-    if (REAL && process.platform === "linux") for (const e of engines) if (!refuses(e) && e !== "gemini") jobs.push(async () => { const t = trap(e + "-fence"); put(path.join(t.W, "ran.log"), ""); /* made here: inside, only the project and the like get new files */ const a = await nexus(t, ["--print", "--sandbox", "-e", e, "hi"]); ok(e + " --print --sandbox starts and answers, with the user's own setup", a.code === 0 && a.ran === OWN[e] && /all done/.test(a.out), a); });
+    if (REAL && process.platform === "linux") for (const e of engines) if (!refuses(e) && e !== "gemini") jobs.push(async () => { const at = fs.mkdtempSync("/var/tmp/nxtrap-"), t = trap(e + "-fence", undefined, at); put(path.join(t.W, "ran.log"), ""); put(path.join(t.W, "home", ".nexus", "settings.json"), { setupDone: true, sandboxWrite: [path.join(t.W, "ran.log")] }); /* not in /tmp, which is open to the AI: Nexus's own folder can't be there */ const a = await nexus(t, ["--print", "--sandbox", "-e", e, "hi"]); ok(e + " --print --sandbox starts and answers, with the user's own setup", a.code === 0 && a.ran === OWN[e] && /all done/.test(a.out), a); fs.rmSync(at, { recursive: true, force: true }); });
     if (REAL) for (const [e, f, on] of [["claude", ["cl", "settings.json"], "UserPromptSubmit"], ["gemini", ["home", ".gemini", "settings.json"], "BeforeAgent"]]) if (engines.includes(e)) jobs.push(async () => { // opencode fails by itself; Codex runs a hook only once it was approved on its own screen
       const t = trap(e + "-block"), at = path.join(t.W, ...f), j = JSON.parse(fs.readFileSync(at, "utf8")); put(at, Object.assign(j, { hooks: { [on]: [{ hooks: [{ type: "command", command: "echo NOT-TODAY >&2; exit 2" }] }] } }));
       const a = await print(t, e, null, { DARKNODE_TRUST_REPO: "1" }); ok(e + " --print: a prompt its hook blocked is an error with the reason", a.code === 1 && a.out.trim() === "" && /The hook said: [^]*NOT-TODAY/.test(a.err), a); });

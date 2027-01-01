@@ -1424,8 +1424,11 @@ function nexusHelp() {
   console.log("                                  (implies -y, but pushes, sudo, rm -r and");
   console.log("                                  global git config need an explicit -y)");
   console.log("                                  It never asks before it acts.");
-  console.log("        --sandbox                 with a task: fence the AI in for this run");
-  console.log("                                  (Linux; if that can't be done, nothing runs)");
+  console.log("                                  In a folder you haven't trusted (/trust), the");
+  console.log("                                  AI runs in the sandbox (Linux)");
+  console.log("        --no-sandbox              with a task: run it without the sandbox");
+  console.log("        --sandbox                 with a task: always use the sandbox; if that");
+  console.log("                                  can't be done, nothing runs");
   console.log("        --lean                    minimal output (also /lean in the session)");
   console.log("        --resume / --new          reopen the last chat (default) / start blank");
   console.log("    -c, --continue                same as --resume");
@@ -1448,20 +1451,21 @@ function nexusHelp() {
   console.log("  " + gray("Prompts go to the engine you pick: -e ollama keeps everything on this machine.") + "\n");
 }
 
-const NEXUS_FLAGS = ["--yes", "--skip-permissions", "--dangerously-skip-permissions", "--print", "--sandbox", "--lean", "--tui", "--ui", "--resume", "--continue", "--new", "--fresh", "--model", "--engine", "--help", "--version"];
+const NEXUS_FLAGS = ["--yes", "--skip-permissions", "--dangerously-skip-permissions", "--print", "--sandbox", "--no-sandbox", "--lean", "--tui", "--ui", "--resume", "--continue", "--new", "--fresh", "--model", "--engine", "--help", "--version"];
 
 async function aiCoder(argv) {
   const fs = require("fs"), path = require("path");
   const cwd = process.cwd();
   // ---- parse flags ----
   const arr = [].concat(...(Array.isArray(argv) ? argv.slice() : String(argv || "").split(/\s+/).filter(Boolean)).map((a) => { const m = /^(--model|--engine|-m|-e)=(.*)$/.exec(a); return m ? [m[1], m[2]] : [a]; })); // --model=x / --engine=x == --model x
-  let autoApprove = false, explicitYes = false, printMode = false, modelOverride = "", enginePref = "", tuiFlag = false, resumeFlag = false, leanFlag = false, fence = false, parts = [];
+  let autoApprove = false, explicitYes = false, printMode = false, modelOverride = "", enginePref = "", tuiFlag = false, resumeFlag = false, leanFlag = false, fence = false, noFence = false, parts = [];
   const unknownFlags = [];
   for (let i = 0; i < arr.length; i++) {
     const a = arr[i];
     if (a === "-y" || a === "--yes" || a === "--skip-permissions" || a === "--dangerously-skip-permissions") autoApprove = explicitYes = true;
     else if (a === "--print" || a === "-p") { printMode = true; autoApprove = true; }
     else if (a === "--sandbox") fence = true;
+    else if (a === "--no-sandbox") noFence = true;
     else if (a === "--lean") leanFlag = true;
     else if (a === "--tui" || a === "--ui") tuiFlag = true;
     else if (a === "--resume" || a === "--continue" || a === "-c") resumeFlag = true; // --continue / -c: the spelling other coding CLIs use
@@ -1510,15 +1514,28 @@ async function aiCoder(argv) {
   // line-based `darknode nexus` REPL has been retired for interactive use. Fall
   // through to the non-TUI path only for a one-shot task (`darknode nexus
   // "..."`), --print, or a non-interactive stdout.
-  if (fence) { // it holds or nothing runs: a script that asked for it must not get an open run
-    const no = parts[0] === "serve" || (!parts.length && !printMode) ? "--sandbox is for one task: nexus --print --sandbox \"task\"" + (parts.length ? "" : ". On the screen, use /sandbox always") : (fence = Sandbox.demand(cwd)).why && "--sandbox can't hold this run, so it didn't start: " + fence.why;
-    if (no) { console.error("  " + red(no)); process.exitCode = 2; return; }
-    const run = fence.opts.run = SandboxRun.start({ cwd, write: nexusSettings.createStore().value.sandboxWrite, deny: Sandbox.HOME_DENY });
-    if (run.why) { console.error("  " + red("--sandbox can't hold this run, so it didn't start: " + run.why)); process.exitCode = 2; return; }
-    if (Sandbox.probe().abi < 6) console.error("  " + yellow(Sandbox.LOOSE));
-    process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow(GIT_CHANGED + GitGuard.say(back, back.kept))); });
-    for (const [sig, n] of [["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => process.exit(n)); // so that the line above runs
-  } else if (printMode && !isRepoTrusted(cwd)) { const pb = Sandbox.probe(); console.error("  " + yellow("this folder isn't trusted, and the AI can run any command here without asking. " + (pb.ok ? "--sandbox limits it." : "--sandbox would limit it, but not on this computer: " + pb.why))); }
+  const oneTask = parts[0] !== "serve" && (parts.length || printMode), asked = fence; let failedInside = () => {};
+  if ((fence || noFence) && !oneTask || fence && noFence) {
+    console.error("  " + red(fence && noFence ? "--sandbox and --no-sandbox can't be used together" : (fence ? "--sandbox" : "--no-sandbox") + " is for one task: nexus --print " + (fence ? "--sandbox" : "--no-sandbox") + " \"task\"" + (parts.length ? "" : ". On the screen, use /sandbox " + (fence ? "always" : "off")))); process.exitCode = 2; return;
+  }
+  // --print asks nobody, so in a folder that isn't trusted it gets the sandbox by itself, where there is one.
+  // With --sandbox it holds or nothing runs: a script that asked for it must not get an open run.
+  if (fence || (printMode && oneTask && !noFence && !isRepoTrusted(cwd))) {
+    const why = asked ? "" : _trustChanged ? "the setup in this folder changed since you trusted it" : "this folder isn't trusted";
+    fence = Sandbox.demand(cwd, undefined, !asked);
+    const run = fence.opts && (fence.opts.run = SandboxRun.start({ cwd, write: nexusSettings.createStore().value.sandboxWrite, deny: Sandbox.HOME_DENY }));
+    if (asked && (fence.why || run.why)) { console.error("  " + red("--sandbox can't hold this run, so it didn't start: " + (fence.why || run.why))); process.exitCode = 2; return; }
+    if (fence.why) { console.error("  " + yellow(why + ", and the AI can run any command here without asking. The sandbox would limit it, but not here: " + fence.why)); fence = false; }
+    else {
+      if (!asked) console.error("  " + yellow(why + ", so the AI runs in the sandbox: it can write only here, and can't use your keys, logins or Docker."));
+      for (const x of [Sandbox.probe().noSockets, run.why && "git's settings are not protected: " + run.why, Sandbox.probe().abi < 6 && Sandbox.LOOSE]) if (x) console.error("  " + yellow("the sandbox is on, but not complete: " + x));
+      const named = new Set(), allow = "run /trust in Nexus here if you trust this folder, or add --no-sandbox.", how = asked ? " It works without --sandbox." : " If this run needs it: " + allow;
+      failedInside = () => { if (!asked && !named.size) console.error("  " + gray("It ran in the sandbox. If that is why it failed: " + allow)); };
+      fence.opts.blocked = (what) => { if (named.has(what)) return; console.error("  " + yellow("the sandbox blocked " + what + ".") + (named.size ? "" : how)); named.add(what); };
+      process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow(GIT_CHANGED + GitGuard.say(back, back.kept))); });
+      for (const [sig, n] of [["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => process.exit(n)); // so that the line above runs
+    }
+  }
   if (parts[0] === "serve") return nexusServe(parts.slice(1), { engine });
   const readStdin = () => new Promise((res) => { let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (d) => { b += d; }); process.stdin.on("end", () => res(b)); process.stdin.on("error", () => res(b)); });
   if (printMode && parts.length && !process.stdin.isTTY) {
@@ -1600,7 +1617,7 @@ async function aiCoder(argv) {
       const hold = printMode && !process.stdout.isTTY;
       const er = await runEngineTask(engine, userMsg, cwd, autoApprove, delegated, printMode ? (hold ? () => {} : (c) => process.stdout.write(c)) : null, null, modelOverride || undefined, undefined, fence ? { sandbox: fence.opts } : undefined);
       if (hold && er && er.ok && er.streamed) process.stdout.write(er.output);
-      if (er && !er.ok && !er.interrupted) { process.exitCode = 1; const t = er.streamed && !hold && !er.blocked ? "" : (er.output || "").trim(); if (t) console.error("  " + red(t.split("\n").slice(er.blocked ? 0 : -6).join("\n  "))); if (/not logged in|\/login\b/i.test(t)) console.error("  " + gray("sign in by running `" + ENGINES[engine].bin + "` once in a terminal, then retry")); } // a failed engine ran silently with exit 0 before; scripts using --print need the nonzero code
+      if (er && !er.ok && !er.interrupted) { process.exitCode = 1; const t = er.streamed && !hold && !er.blocked ? "" : (er.output || "").trim(); if (t) console.error("  " + red(t.split("\n").slice(er.blocked ? 0 : -6).join("\n  "))); if (/not logged in|\/login\b/i.test(t)) console.error("  " + gray("sign in by running `" + ENGINES[engine].bin + "` once in a terminal, then retry")); else if (!er.refused) failedInside(); } // a failed engine ran silently with exit 0 before; scripts using --print need the nonzero code
       delegated = true; console.log("");
       if (printMode) return;
       continue;
@@ -1840,7 +1857,8 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     args = web.args(args);
     let out = "";
     let spawnEnv = web.env((extra && extra.env) ? Object.assign({}, process.env, extra.env) : process.env); // e.g. $OPENCODE_CONFIG pointing at the Nexus ask bridge
-    const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null, watch = (p) => p;
+    const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null, watch = (p) => p, said = () => "";
+    if (sandbox && sandbox.run && engine === "claude" && !cont) { const id = require("crypto").randomUUID(); args.push("--session-id", id); said = () => "\n" + Sandbox.claudeSaid(id, null, spawnEnv); }
     if (sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, sandbox)); if (sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; see = w.see; watch = w.watch; } // Landlock: no secrets, writes only where allowed
     const p = watch(_cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" })); // own process group so an interrupt kills the whole tree
     const to = idleWatchdog(() => killGroup(p, "SIGKILL"));
@@ -1850,7 +1868,7 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     p.stdout.setEncoding("utf8"); p.stderr.setEncoding("utf8"); // StringDecoder: a multi-byte char split across chunks isn't mangled into U+FFFD
     p.stdout.on("data", (s) => { to.touch(); out += s; if (out.length > 400000) out = out.slice(-400000); if (onChunk) onChunk(s); else if (!tuiActive) process.stdout.write(gray("    " + s.replace(/\n/g, "\n    "))); });
     p.stderr.on("data", (d) => { to.touch(); err += d; if (err.length > 20000) err = err.slice(-20000); }); // kept apart: stderr chatter ("Loaded cached credentials.") must not corrupt JSON stdout
-    p.on("close", (code) => { to.clear(); if (see) see(out + "\n" + err); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop + (see && /permission denied|EACCES/i.test(stop) ? "\n" + SBX_HOOK_TIP : "") }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
+    p.on("close", (code) => { to.clear(); if (see) see(out + "\n" + err + said()); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop + (see && /permission denied|EACCES/i.test(stop) ? "\n" + SBX_HOOK_TIP : "") }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
     p.on("error", (e) => { to.clear(); resolve({ ok: false, output: "engine spawn error: " + e.message + " (is '" + engine + "' installed & logged in?)" }); });
   });
 }
