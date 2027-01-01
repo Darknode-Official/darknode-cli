@@ -125,7 +125,8 @@ Toggle with **Shift+Tab** in the TUI.
 The approval prompt covers the local engine; engines on ACP ask for actions the guard
 flags or that leave the project. Claude Code, Codex, Aider and engines on the classic
 one-shot run do not stop to ask outside plan mode, so use plan mode, `/sandbox` or your
-own permission rules there.
+own permission rules there. `nexus --print` never asks for approval, with any engine: use
+`--sandbox` with it (see [nexus --print](#nexus---print-never-asks)).
 
 ---
 
@@ -522,10 +523,51 @@ Nexus classifies every `run_command` call:
 /sandbox off
 ```
 
+This is for the screen. For a script, see `nexus --print --sandbox` below.
+
 Linux only (needs Landlock and `python3`). A sandboxed engine cannot read
 `~/.ssh`, cloud and CLI tokens, browser profiles or shell history, and can write only
 the project (not in plan mode), the temp folder and its own state. The network stays
 open. Where Landlock is missing, turns run without it.
+
+### nexus --print Never Asks
+
+```
+nexus --print "task"             the AI acts without asking, as you
+nexus --print --sandbox "task"   the same, fenced in for this run
+```
+
+`--print` is for scripts, so there is nobody to ask. The AI can change files and run any
+command your account can. Only the local engine keeps back pushes, `sudo`, `rm -r` and
+global git config, unless you add `-y`. In a folder you haven't `/trust`ed, one line on
+stderr says so.
+
+`--sandbox` is off unless you ask for it. It works for one run, also without `--print`, and
+`NEXUS_SANDBOX=off` doesn't undo it. If the sandbox can't hold the run, nothing starts and
+Nexus exits with 2. That is so on macOS and Windows, on a Linux without Landlock or `python3`,
+and when your home folder is inside the folder you run it in.
+
+Inside it, the AI and everything it starts:
+
+- write only the project, the temp folder, caches and the engines' own folders
+- can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
+- can't use Unix sockets, so no `ssh-agent`, Docker, `systemctl --user`, D-Bus or tmux
+
+What stops working: `gh`, pushing over SSH, signing with GPG, Docker, a browser, a local
+database reached by its socket, commits from a subfolder or a git worktree, installing for
+your whole account (`cargo`, `pnpm`, `pip --user`), and your own hooks if they write
+somewhere else.
+
+What it doesn't stop:
+
+- the network, including programs that listen on this computer
+- reading your other files, and tokens in environment variables
+- changes to the engines' own folders (`~/.claude`, `~/.codex` and so on), the caches and the
+  temp folder. A setting or a package changed there also counts in later runs without the sandbox
+- changes to the project. A script or git hook it writes there runs outside the sandbox when you run it
+
+If one of your own hooks blocks the prompt, `nexus --print` exits with 1 and says so on
+stderr, with the hook's reason. Claude Code, Codex and Gemini exit with 0 by themselves.
 
 ### /browser — The AI's Browser Stays Out of Your Way
 
@@ -613,6 +655,9 @@ settings keep working, and no config file of yours is changed. In a script,
 
 Trust covers those files too, in the repo and in the folders above it. If one is
 added or changed later, that engine's setup is held again until you run `/trust`.
+The same goes for a `node_modules` inside those folders, such as `.claude/hooks`, and for
+committed files in a `node_modules` next to them: at the top of the repo or in `.claude`,
+`.codex`, `.opencode`, `.gemini` or `.nexus`.
 
 | Engine | How it is left out | Versions | What else that turns off |
 |--------|--------------------|----------|--------------------------|
@@ -634,6 +679,9 @@ Limits:
 
 - `nexus bg` recognises an engine by its name. One started by a shell line or `npx` is not covered.
 - Trust covers the setup files, not every script a hook in them calls.
+- Packages that are installed but not committed, such as the ones opencode adds to `.opencode`
+  by itself, are not covered. Neither is a `node_modules` elsewhere in the repo.
+- Past 32 MB or 20,000 files, a file's size and date are compared instead of its content.
 - A conversation from before this protection still has the repo's text in its history.
 
 ### /audit — Tool Call Log
