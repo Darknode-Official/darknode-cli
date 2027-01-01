@@ -3952,27 +3952,12 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       // one growing text line differ, so we write ~2 rows instead of the whole screen.
       let _caretRC = null;        // composer caret cell {r,c}, 1-indexed — drives the native (blinking) terminal cursor
       const frame = [];
-      // ---- scroll rail: a faint vertical track down the far-right column (C)
-      // with a brighter thumb showing where the viewport sits in a long
-      // transcript. Drawn only when the content overflows the body, so a short
-      // conversation stays clean. The body rows already clip to C-2 and start at
-      // column 2, leaving column C free for the rail.
-      const _overflow = bodyRows > 0 && lines.length > bodyRows;
-      let _thumbTop = -1, _thumbH = 0;
-      if (_overflow) {
-        _thumbH = Math.max(1, Math.round((bodyRows * bodyRows) / lines.length));
-        _thumbTop = Math.round((bodyRows - _thumbH) * (start / Math.max(1, lines.length - bodyRows)));
-      }
       // URLs wrapped over several rows; a few rows above and below the view are read too, so one cut by the screen edge still opens whole
       const _ctx = Math.min(start, 30);
       let wrapZones = wrappedLinks(lines.slice(start - _ctx, start).concat(view, lines.slice(start + bodyRows, start + bodyRows + 30)))
         .map((z) => ({ row: z.row - _ctx + 1, c0: z.c0 + 2, c1: z.c1 + 2, kind: "link", url: z.url })).filter((z) => z.row >= 1 && z.row <= bodyRows);
       linkZones = mouseOn ? findLinks(view.slice(0, bodyRows).map((r) => stripA(clip(r || "", C - 2))), C - 2).map((z) => ({ row: z.row + 1, c0: z.c0 + 2, c1: z.c1 + 2, kind: "link", url: z.url })) : [];
-      for (let i = 0; i < bodyRows; i++) {
-        const _row = " " + clip(view[i] || "", C - 2);
-        if (_overflow) frame.push(padRightV(_row, C - 1) + (i >= _thumbTop && i < _thumbTop + _thumbH ? gray("┃") : dim(gray("│"))));
-        else frame.push(_row);
-      }
+      for (let i = 0; i < bodyRows; i++) frame.push(" " + clip(view[i] || "", C - 2)); // nothing at the right edge: it would be copied along with the text
       frame.push("");
       if (cardRows) {
         // ---- a full-width card (the model's ask_user question, or the /effort

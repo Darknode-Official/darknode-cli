@@ -16,6 +16,8 @@ All notable changes to Darknode / Nexus. Format loosely follows
   the next start runs any git command.
 - Nexus's own git commands no longer run programs named in the settings of a repo you
   haven't trusted, or of one the AI works on in the sandbox.
+- The screen no longer draws a scrollbar down the right edge, so it isn't copied along with
+  the text you select.
 - `nexus --print --sandbox`: the AI can commit from a subfolder and from a git worktree.
 - Each of those runs has its own package caches, deleted at the end, so nothing in them
   reaches your other projects. `cargo` and `go` can now fetch new packages inside.
