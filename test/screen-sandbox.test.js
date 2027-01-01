@@ -4,7 +4,7 @@
 // Also: what the popup's port and the silent browser's port accept, and from whom.
 const fs = require("fs"), os = require("os"), path = require("path"), cp = require("child_process"), http = require("http"), net = require("net");
 const S = require("../lib/nexus/sandbox"), Port = require("../lib/nexus/local-port"), { createAskServer } = require("../lib/nexus/ask-bridge"), Defer = require("../lib/nexus/ask-defer"), { buildEngineMcpServers } = require("../lib/nexus/engine-mcp"), Host = require("../lib/nexus/browser-host");
-const NEXUS = path.join(__dirname, "..", "darknode.js"), FIX = path.join(__dirname, "fixtures"), ONLY = (process.env.SS_ONLY || "").split(",").filter(Boolean);
+const screen = require("./fixtures/screen"), FIX = path.join(__dirname, "fixtures"), ONLY = (process.env.SS_ONLY || "").split(",").filter(Boolean);
 let pass = 0, fail = 0; const ok = (n, c, extra) => { if (c) pass++; else { fail++; console.log("  FAIL " + n + (extra === undefined ? "" : "\n       " + JSON.stringify(extra).slice(0, 3000))); } };
 const put = (f, o, x) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof o === "string" ? o : JSON.stringify(o)); if (x) fs.chmodSync(f, 0o755); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)), until = async (f, ms) => { for (const end = Date.now() + (ms || 8000); Date.now() < end; await wait(25)) { const v = f(); if (v) return v; } return null; };
@@ -76,19 +76,8 @@ function first() {
   if (!S.probe().ok) return;
   const home = path.join(T, "new"); fs.mkdirSync(home);
   S.prepare("opencode", [], {}, { setting: "off", cwd: T, home }); ok("without the sandbox no folder is made", !fs.readdirSync(home).length);
-  S.prepare("opencode", [], {}, { setting: "always", cwd: T, home }); ok("with it, a first run finds its folders", [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache"].every((d) => fs.existsSync(path.join(home, d))), fs.readdirSync(home));
+  S.prepare("opencode", [], {}, { setting: "always", cwd: T, home }); ok("with it, a first run finds its folders", [".local/share/opencode/log", ".local/share/opencode/repos", ".local/state/opencode/locks"].every((d) => fs.existsSync(path.join(home, d))), fs.readdirSync(home));
 }
-
-// The full screen in a terminal made by script(1); `steps` are [wait for, then type].
-const screen = (w, engine, env, steps) => new Promise((res) => {
-  const p = cp.spawn("script", ["-qec", "stty cols 200 rows 50; exec '" + process.execPath + "' '" + NEXUS + "' nexus --tui -e " + engine, "/dev/null"], { cwd: w.repo, env: Object.assign({}, w.env, { TERM: "xterm-256color" }, env), detached: true });
-  let all = "", from = 0, i = 0, busy = false;
-  const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b\][^\x07]*\x07/g, " ").replace(/\s+/g, " ");
-  const end = () => { clearTimeout(limit); clearInterval(tick); try { process.kill(-p.pid, "SIGTERM"); } catch (_) {} setTimeout(() => { try { process.kill(-p.pid, "SIGKILL"); } catch (_) {} res({ text: plain(all), step: i }); }, 400); };
-  const met = () => { const c = steps[i][0]; return typeof c === "function" ? c() : c.test(plain(all.slice(from))); }, limit = setTimeout(end, 40000);
-  const look = () => { if (busy || i >= steps.length || !met()) return; busy = true; setTimeout(() => { const say = steps[i][1]; from = all.length; i++; if (i >= steps.length) return end(); if (say != null) p.stdin.write(say); setTimeout(() => { if (say && say !== "\r") p.stdin.write("\r"); busy = false; }, 400); }, 400); };
-  const tick = setInterval(look, 150); p.stdout.on("data", (d) => (all += d)); p.on("error", () => res({ text: "", step: -1 }));
-});
 
 async function live() {
   if (!S.probe().ok || S.probe().noSockets) return console.log("screen-sandbox: " + (S.probe().why || S.probe().noSockets) + ", the live checks are skipped");

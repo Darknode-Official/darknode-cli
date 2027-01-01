@@ -12,6 +12,12 @@ All notable changes to Darknode / Nexus. Format loosely follows
   add `--no-sandbox` to the run. Nexus names what was blocked. Trusted folders, macOS and
   Windows are as before. This also counts for `nexus serve`, and `NEXUS_SANDBOX=off` doesn't
   turn it off.
+- **Changed:** in the sandbox, on screen and with `--print`, the AI can no longer change the
+  settings of your AI tools: hooks, MCP servers, plugins, skills, commands, permissions and
+  instructions in `~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`,
+  `~/.aider` and the files beside them. They count in every project, also outside the sandbox.
+  Sessions, history and logins work as before. `docs/NEXUS.md` lists what stays open and what
+  doesn't work inside.
 - The engines start in the sandbox when their folders were moved with `CLAUDE_CONFIG_DIR`,
   `CODEX_HOME` or the `XDG_` variables.
 - In the sandbox, on screen and with `--print`, git settings that start a program, hooks and
@@ -45,7 +51,7 @@ All notable changes to Darknode / Nexus. Format loosely follows
   approval, also in plan mode and past your deny rules.
 - The first run of opencode or Aider in the sandbox no longer fails on missing folders.
 - `nexus --print --sandbox "task"` fences the AI in for one run: it can write only the
-  project, caches and its own folders, can't read your keys and tokens, and can't reach
+  project, caches and its session, can't read your keys and tokens, and can't reach
   `ssh-agent`, Docker or `systemctl --user`. If the sandbox can't hold the run, nothing
   starts. Linux only.
 - `nexus --print` never asks before it acts. In a folder you haven't trusted it now says

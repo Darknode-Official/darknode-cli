@@ -109,8 +109,8 @@ const turn = (script, extra) => {
     && S.decide("", { plan: true }).writable === false && S.normMode("on") === "always" && S.normMode("bogus") === "");
   const fakeHome = path.join(tmp, "home"); fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
   const pol = S.policy({ cwd: proj, home: fakeHome, writable: true });
-  ok("sandbox.policy: reads /, writes the project + tmp + engine state, denies ~/.ssh and tokens",
-    pol.ro[0] === "/" && pol.rw.includes(proj) && pol.rw.includes(os.tmpdir()) && pol.rw.includes(path.join(fakeHome, ".claude"))
+  ok("sandbox.policy: reads /, writes the project + tmp and not the engines' folders, denies ~/.ssh and tokens",
+    pol.ro[0] === "/" && pol.rw.includes(proj) && pol.rw.includes(os.tmpdir()) && ![".claude", ".claude.json", ".codex", ".gemini", ".aider", ".config/opencode", ".local/share/opencode", ".local/state"].some((d) => pol.rw.includes(path.join(fakeHome, d)))
     && pol.deny.includes(path.join(fakeHome, ".ssh")) && pol.deny.includes(path.join(fakeHome, ".config", "gh")) && pol.deny.includes(path.join(fakeHome, ".bash_history")));
   ok("sandbox.policy: plan mode leaves the project read-only", !S.policy({ cwd: proj, home: fakeHome, writable: false }).rw.includes(proj));
   ok("sandbox.prepare: off returns the spawn unchanged", (() => { const p = S.prepare("x", ["a"], {}, { setting: "off", plan: true }); return p.cmd === "x" && p.args[0] === "a" && p.sandbox === null; })());

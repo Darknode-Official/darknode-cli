@@ -529,7 +529,8 @@ This is for the screen. For a script, see `nexus --print` below.
 Linux only (needs Landlock and `python3`). Where Landlock is missing, turns run without it.
 Inside it, the engine and everything it starts:
 
-- write only the project (not in plan mode), the temp folder, caches and the engines' own folders
+- write only the project (not in plan mode), the temp folder, caches and what their session needs,
+  not [the settings of your AI tools](#the-settings-of-your-ai-tools)
 - can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
 - can't use Unix sockets or `io_uring`, so no Docker, `ssh-agent`, `gpg-agent`, systemd, D-Bus or tmux
 
@@ -592,8 +593,8 @@ one line on stderr says that and why.
 
 Inside it, the AI and everything it starts:
 
-- write only the project, the temp folder and the engines' own folders, also where you moved them
-  with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or the `XDG_` variables
+- write only the project, the temp folder and what their session needs, not
+  [the settings of your AI tools](#the-settings-of-your-ai-tools)
 - can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
 - don't get tokens for git hosts and clouds from your environment, such as `GH_TOKEN` or
   `AWS_SECRET_ACCESS_KEY`. Keys for the model stay, also AWS or Google ones when Claude Code
@@ -625,8 +626,7 @@ What it doesn't stop:
 
 - the network, including programs that listen on this computer
 - reading your other files, and other secrets in environment variables
-- changes to the engines' own folders (`~/.claude`, `~/.codex` and so on) and the temp folder.
-  A setting changed there also counts in later runs without the sandbox
+- changes to this project's saved sessions, to Claude Code's memory of it, and to the temp folder
 - changes to the project. A script it writes there runs outside the sandbox when you run it
 - on Linux before 6.12: signals to your other programs, and to Nexus itself (see below)
 
@@ -664,6 +664,37 @@ Commits, branches, tags and harmless settings stay. What was replaced is kept in
 Nexus's own git commands ignore programs named in the settings of a repo you haven't trusted,
 and of one the AI works on in the sandbox. Where a commit needs your hooks, filters or
 signing there, `/commit` and `/pr` stop and say so.
+
+### The Settings of Your AI Tools
+
+What is in `~/.claude`, `~/.codex`, `~/.gemini`, `~/.config/opencode` and `~/.aider` counts in
+every project: hooks, MCP servers, plugins, skills, commands, agents, permissions, trusted
+folders, and instructions such as `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`. In the sandbox
+the AI can read those files, but not change them, for any engine and not only the one that
+runs. It also counts for `~/.claude.json` and `~/.aider.conf.yml`, and for folders you moved
+with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME` or the `XDG_` variables.
+
+Sessions, history and logins work as before, and you can go on with a session outside the
+sandbox. What stays open for that:
+
+| | |
+|---|---|
+| Claude Code | the sessions and memory of this project, and plans in plan mode. Nexus renews its login from outside |
+| Codex | the sessions of today, and its logins |
+| Gemini | the chats of this project, and its logins |
+| opencode | logs, its `/undo` data and its logins. Its sessions are added to your list after the turn, without permissions they were given |
+| Aider | its caches |
+
+- **Two things are put back** after every turn or run, as with git: permissions of the settings
+  files that the AI changed, and a login for opencode that brings settings of its own along.
+  Nexus says so, and a replaced login file is kept in `~/.nexus/put-back`.
+- **If Nexus is killed**, a session that isn't in its place yet is saved by the sandbox's own
+  parent, or by the next start.
+- **Change settings yourself**, outside the sandbox. "Remember this in my CLAUDE.md" doesn't work
+  inside for the one in your home folder. The project's own one can be changed.
+
+What doesn't work inside: your shell's aliases and functions in Claude Code's commands, data that
+Claude Code's plugins save in its folder, and Gemini's `/restore` for what was done there.
 
 ### /browser — The AI's Browser Stays Out of Your Way
 
