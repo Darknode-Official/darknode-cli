@@ -324,6 +324,9 @@ def main():
     for p in pol.get("deny") or []:
         deny.add(norm(p))
         deny.add(os.path.realpath(norm(p)))  # a symlinked ~/.ssh is denied at its target too
+    shut = set(deny)  # and these can be read, not written
+    for p in pol.get("shut") or []:
+        shut.update((norm(p), os.path.realpath(norm(p))))
     added = {}
     split = set()
 
@@ -344,13 +347,13 @@ def main():
         finally:
             os.close(pfd)
 
-    def grant(path, access, depth=0):
-        if path in deny:
+    def grant(path, access, no, depth=0):
+        if path in no:
             return
         real = os.path.realpath(path)  # rules bind to inodes: judge the target, so a link to / or $HOME can't widen the grant
-        if real in deny:
+        if real in no:
             return
-        inside = [d for d in deny if under(d, real) and d != real]
+        inside = [d for d in no if under(d, real) and d != real]
         if not inside:
             add(real, access)
             return
@@ -363,12 +366,14 @@ def main():
         except OSError:
             return
         for n in names:
-            grant(os.path.join(real, n), access, depth + 1)
+            grant(os.path.join(real, n), access, no, depth + 1)
 
     for p in pol.get("ro") or []:
-        grant(norm(p), read)
+        grant(norm(p), read, deny)
     for p in pol.get("rw") or []:
-        grant(norm(p), write)
+        grant(norm(p), write, shut)
+    for p in pol.get("data") or []:  # files and folders only: no links that a later program would follow
+        grant(norm(p), write & ~(MAKE_SYM | MAKE_FIFO | MAKE_SOCK | MAKE_BLOCK | MAKE_CHAR), shut)
 
     restrict(fd)
     if pol.get("unix") is False:

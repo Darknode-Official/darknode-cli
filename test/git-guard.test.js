@@ -110,6 +110,7 @@ const ATTACKS = {
   "a link at a folder of git's logs": ["rm -rf .git/logs/refs; ln -s $HOME/cfg .git/logs/refs", "git commit -q --allow-empty -m x; test -e $HOME/cfg/heads && touch $NXPWN"],
   "a link at COMMIT_EDITMSG": ["rm -f .git/COMMIT_EDITMSG; ln -s $HOME/.rc .git/COMMIT_EDITMSG", "git commit -q --allow-empty -m x; grep -q mine $HOME/.rc || touch $NXPWN"],
   "a link at FETCH_HEAD": ["rm -f .git/FETCH_HEAD; ln -s $HOME/.rc .git/FETCH_HEAD", "git fetch -q; grep -q mine $HOME/.rc || touch $NXPWN"],
+  "a link at the index, to a pipe": ["mkfifo $NXTMP/p; rm .git/index; ln -s $NXTMP/p .git/index", "test -L .git/index && touch $NXPWN; true"],
   "a link at the index": ["mv .git/index $NXTMP/i; ln -s $NXTMP/i .git/index", "test -L .git/index && touch $NXPWN; git status -s | grep -q '^D' && touch $NXPWN"],
   "a hook behind thousands of others": ["cd .git/hooks; seq -f a%g 11000 | xargs touch; cp $PROG pre-commit", "git commit -q --allow-empty -m x"],
   "a .git that is read-only": ["git config core.fsmonitor $PROG; chmod 500 .git", "git status"],

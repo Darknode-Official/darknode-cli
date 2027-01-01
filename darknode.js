@@ -837,7 +837,7 @@ function refuseActive(g) {
 function stdinIsPipeOrFile() { try { const s = require("fs").fstatSync(0); return s.isFIFO() || s.isFile(); } catch (_) { return false; } }
 async function cli(args) {
   const eng = process.env.DARKNODE_ENGAGEMENT, [cmd, ...rest] = args;
-  try { _recovered = GitGuard.recover(); } catch (_) {} // before any git command: a Nexus that was killed couldn't look at what its AI left in .git
+  try { _recovered = GitGuard.recover(); _recovered.push(...require("./lib/nexus/engine-files").recover().map((unsaved) => ({ unsaved }))); } catch (_) {} // before any git command: a Nexus that was killed couldn't look at what its AI left in .git
   for (const r of _recovered) console.error("  " + recoveredText(r));
   if (cmd === "authz") { process.exitCode = await require("./lib/governance/authz-cli").authzCommand(rest); return; }
   if (cmd === "verify") { process.exitCode = await require("./lib/governance/verify-cli").verifyCommand(rest, { red, green, yellow, cyan, gray, bold }); return; } // gathers proof; usable in engagement mode too
@@ -1531,7 +1531,7 @@ async function aiCoder(argv) {
       for (const x of [Sandbox.probe().noSockets, run.why && "git's settings are not protected: " + run.why, Sandbox.probe().abi < 6 && Sandbox.LOOSE]) if (x) console.error("  " + yellow("the sandbox is on, but not complete: " + x));
       const named = new Set(), allow = "run /trust in Nexus here if you trust this folder, or add --no-sandbox.", how = asked ? " It works without --sandbox." : " If this run needs it: " + allow;
       failedInside = () => { if (!asked && !named.size) console.error("  " + gray("It ran in the sandbox. If that is why it failed: " + allow)); };
-      fence.opts.blocked = (what) => { if (named.has(what)) return; console.error("  " + yellow("the sandbox blocked " + what + ".") + (named.size ? "" : how)); named.add(what); };
+      fence.opts.unsaved = (why) => console.error("  " + yellow(why + ".")); fence.opts.blocked = (what) => { if (named.has(what)) return; console.error("  " + yellow("the sandbox blocked " + what + ".") + (named.size ? "" : how)); named.add(what); };
       process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow(GIT_CHANGED + GitGuard.say(back, back.kept))); });
       for (const [sig, n] of [["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => process.exit(n)); // so that the line above runs
     }
@@ -2040,9 +2040,9 @@ function applyRepoApi(c) {
 // Trust is bound to the CONTENT of the files that run commands or loosen the guard (lib/nexus/repo-trust.js).
 let _trustChanged = false;
 const PromptBlock = require("./lib/nexus/prompt-block");
-const GitGuard = require("./lib/nexus/git-guard"), GIT_CHANGED = "the AI changed a git folder so that git would start a program, or push or pull somewhere else. ";
+const GitGuard = require("./lib/nexus/git-guard"), GIT_CHANGED = "the AI changed settings so that a program would start, git would push or pull somewhere else, or a rule would be gone. ";
 let _recovered = []; // what was put back at this start, for a Nexus that was killed while an AI was at work
-const recoveredText = (r) => yellow("Nexus was ended while an AI was working in " + require("./lib/nexus/local-port").clean(r.cwd || "a folder", 300) + ", and " + GIT_CHANGED) + GitGuard.say(r.back, r.kept);
+const recoveredText = (r) => r.unsaved ? yellow("From the last time: " + r.unsaved + ".") : yellow("Nexus was ended while an AI was working in " + require("./lib/nexus/local-port").clean(r.cwd || "a folder", 300) + ", and " + GIT_CHANGED) + GitGuard.say(r.back, r.kept);
 const RepoTrust = require("./lib/nexus/repo-trust").create({ dir: darknodeHome, home: os.homedir() });
 const trustState = RepoTrust.state, trustRepo = (d) => { _held.clear(); return RepoTrust.trust(d); };
 function isRepoTrusted(cwd, engine) {
@@ -2882,7 +2882,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     let pendingLink = null; // an address an AI's command wanted to open; the user opens it with "o"
     const acpBroken = {}; // engine -> why: its ACP handshake failed this session, so it stays on the classic path
     const sbxWrite = () => (S.sandboxWrite || []).map((p) => SandboxRun.writable(p, NHOME, Sandbox.HOME_DENY).path).filter(Boolean); // for the user's own hooks
-    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: sbxWrite().concat(mode === 2 ? [] : [cwd]), project: cwd, started: onSandbox, blocked: onBlocked, changed: onGitChanged }); // extraWrite: sub-agents work in a copy that shares this project's .git
+    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: sbxWrite().concat(mode === 2 ? [] : [cwd]), project: cwd, started: onSandbox, blocked: onBlocked, changed: onGitChanged, unsaved: (why) => sbxNote("unsaved:" + why, yellow(why + ".")) }); // extraWrite: sub-agents work in a copy that shares this project's .git
     const sbxNoted = new Set();
     const sbxNote = (key, text) => { // once a session
       if (sbxNoted.has(key)) return; sbxNoted.add(key);
@@ -2892,7 +2892,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const onSandbox = (w) => { // the user sees when (and why) the engine is fenced in
       const sb = w.sandbox;
       if (!sb) { if (w.why && sandboxMode === "always") sbxNote("why:" + w.why, yellow("sandbox unavailable: " + w.why) + gray(" — this engine runs unsandboxed. /sandbox off hides this note.")); return; } // auto falls back quietly where Landlock is missing (macOS, Windows); only an explicit "always" warns
-      sbxNote("on:" + sb.reason + ":" + sb.writable, "sandbox on (" + sb.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (sb.writable ? ", and writes only this project, the temp dir and its own state." : ", and can't write this project.") + (sb.sockets ? "" : " It can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus.") + gray(" Network stays open. /sandbox to change."));
+      sbxNote("on:" + sb.reason + ":" + sb.writable, "sandbox on (" + sb.reason + "): the engine can't read ~/.ssh, cloud/CLI tokens, browser profiles or shell history" + (sb.writable ? ", and writes only this project, the temp dir and what its own session needs." : ", and can't write this project.") + (sb.sockets ? "" : " It can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus.") + gray(" Network stays open. /sandbox to change."));
       if (engine === "codex" && !sb.writable) sbxNote("codex", yellow("Codex can't run commands in plan mode while the sandbox is on: ") + "its own sandbox doesn't start inside this one, and Codex doesn't say so. To allow them: leave plan mode (shift+tab)."); // mount() is refused under Landlock
       if (sb.loose) sbxNote("loose", yellow("the sandbox is on, but not complete: " + sb.loose + "."));
       if (sb.unguarded) sbxNote("unguarded", yellow("git's settings are not protected here: " + sb.unguarded + ". ") + "An AI could change them so that your next git command starts a program. Open Nexus in a project's folder.");
@@ -5978,7 +5978,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         if (had || w.path) saveSetting("sandboxWrite", had ? list.filter((x) => x !== had) : list.concat(w.path));
         const now = S.sandboxWrite || [];
         transcript.push({ role: "system", text: (want && !had && w.why ? yellow("not opened: " + w.why) + "\n" : had ? "closed again: " + cyan(had) + "\n" : w.path ? "open in the sandbox now: " + cyan(w.path) + ". The AI can write there too.\n" : "")
-          + (now.length ? "  the sandbox can also write: " + now.join(", ") : gray("  the sandbox writes nothing outside the project but its own folders")) + "\n" + gray("  /sandbox write <path> opens a folder or file for your own hooks, and closes it again") });
+          + (now.length ? "  the sandbox can also write: " + now.join(", ") : gray("  the sandbox writes nothing outside the project but the temp dir, caches and its session")) + "\n" + gray("  /sandbox write <path> opens a folder or file for your own hooks, and closes it again") });
       }
       else if (cmd === "/sandbox") {
         const a = Sandbox.normMode(arg);
@@ -5987,7 +5987,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         const what = sandboxMode === "always" ? "every engine turn is sandboxed (external engines, and the local agent's commands)" : sandboxMode === "auto" ? "plan-mode turns and untrusted repos are sandboxed" : "engines run unsandboxed";
         transcript.push({ role: "system", text: (a ? "sandbox set to " : "sandbox is ") + cyan(sandboxMode) + " — " + what + "\n"
           + (pb.ok ? "  " + green("available") + gray(" (Landlock ABI " + pb.abi + ")") : "  " + yellow("unavailable here: " + pb.why) + gray(" — engines run unsandboxed"))
-          + "\n" + gray("  sandboxed engines can read the system but not ~/.ssh, cloud/CLI tokens, browser profiles or shell history,\n  and write only the project (not in plan mode), the temp dir and their own state. Network stays open.\n  " + (pb.noSockets ? "not blocked here: Docker, ssh-agent, gpg-agent, systemd, D-Bus (" + pb.noSockets + ")" : "they can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus, or open a browser"))
+          + "\n" + gray("  sandboxed engines can read the system but not ~/.ssh, cloud/CLI tokens, browser profiles or shell history,\n  and write only the project (not in plan mode), the temp dir, caches and their session, not your settings. Network stays open.\n  " + (pb.noSockets ? "not blocked here: Docker, ssh-agent, gpg-agent, systemd, D-Bus (" + pb.noSockets + ")" : "they can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus, or open a browser"))
           + (a ? "" : "\n" + gray("  usage: /sandbox auto|always|off · /sandbox write <path> opens a folder for your own hooks")) });
       }
       else if (cmd === "/acp") {

@@ -3,7 +3,7 @@
 // none; --no-sandbox turns that off; --sandbox holds the run or nothing starts. What was blocked is named, and a
 // prompt that a hook blocked is an error. Also: trust notices changed packages of a trusted plugin or hook.
 const fs = require("fs"), os = require("os"), path = require("path"), cp = require("child_process"), http = require("http"), net = require("net");
-const B = require("../lib/nexus/prompt-block"), S = require("../lib/nexus/sandbox"), Trust = require("../lib/nexus/repo-trust"), F = require("../lib/nexus/repo-files");
+const B = require("../lib/nexus/prompt-block"), S = require("../lib/nexus/sandbox"), Trust = require("../lib/nexus/repo-trust"), F = require("../lib/nexus/repo-files"), E = require("../lib/nexus/engine-files");
 const NEXUS = path.join(__dirname, "..", "darknode.js");
 let pass = 0, fail = 0; const ok = (n, c, extra) => { if (c) pass++; else { fail++; console.log("  FAIL " + n + (extra === undefined ? "" : "\n       " + JSON.stringify(extra))); } };
 const put = (f, o, x) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof o === "string" ? o : JSON.stringify(o)); if (x) fs.chmodSync(f, 0o755); };
@@ -52,7 +52,7 @@ const run = (args, dir, env) => new Promise((res) => cp.execFile(process.execPat
     try {
       for (const d of [".claude", ".darknode", ".nexus"]) put(path.join(H, d, "state.json"), { setupDone: true });
       put(key, "PRIVATE"); fs.mkdirSync(repo); put(path.join(none, "python3"), "#!/bin/sh\necho 'nexus-sandbox: Landlock is not enabled in this kernel' >&2\nexit 3\n", true);
-      const SES = "const i=process.argv.indexOf('--session-id'),T=process.env.TOOL;if(T&&i>0){const d=process.env.HOME+'/.claude/projects/-r',f=d+'/'+process.argv[i+1]+'.jsonl',F=require('fs');F.mkdirSync(d,{recursive:true});if(T==='PIPE')require('child_process').execFileSync('mkfifo',[f]);else F.writeFileSync(f,[{type:'tool_use',id:'1',name:T.startsWith('READ')?'Read':'Bash'},{type:'tool_result',tool_use_id:'1',content:T}].map((c)=>JSON.stringify({message:{content:[c]}})).join('\\n'))}\n";
+      const SES = "const i=process.argv.indexOf('--session-id'),T=process.env.TOOL;if(T&&i>0){const d=process.env.HOME+'/.claude/projects/'+process.cwd().replace(/[^a-zA-Z0-9]/g,'-'),f=d+'/'+process.argv[i+1]+'.jsonl',F=require('fs');F.mkdirSync(d,{recursive:true});if(T==='PIPE'){if(!require('child_process').spawnSync('mkfifo',[f]).status)process.exit(7)}else F.writeFileSync(f,[{type:'tool_use',id:'1',name:T.startsWith('READ')?'Read':'Bash'},{type:'tool_result',tool_use_id:'1',content:T}].map((c)=>JSON.stringify({message:{content:[c]}})).join('\\n'))}\n";
       const TRY = "const t=(f)=>{try{return f()}catch(e){return e.code}},fs=require('fs');const r={arg:process.argv.slice(1).join(' '),inside:t(()=>fs.writeFileSync('in','x')),outside:t(()=>fs.writeFileSync(" + JSON.stringify(out) + ",'x')),key:t(()=>fs.readFileSync(" + JSON.stringify(key) + ",'utf8'))};const c=require('net').connect(" + JSON.stringify(sock) + ");const end=(s)=>{r.sock=s;fs.appendFileSync('log',JSON.stringify(r)+'\\n');console.log(process.env.SAY||'all done');process.exit(0)};c.on('connect',()=>end('connected'));c.on('error',(e)=>end(e.code));";
       for (const e of ["claude", "codex", "gemini", "opencode"]) put(path.join(bin, e), "#!" + process.execPath + "\nif(process.argv.includes('--version')){console.log('" + { claude: "2.1.358", codex: "0.157.1", gemini: "0.74.1", opencode: "1.17.9" }[e] + "');process.exit(0)}\n" + (e === "claude" ? SES : "") + TRY, true);
       const door = net.createServer((c) => { c.on("error", () => {}); c.end(); }); await new Promise((r) => door.listen(sock, r));
@@ -102,7 +102,8 @@ const run = (args, dir, env) => new Promise((res) => cp.execFile(process.execPat
         a = await go(["--print", "-e", "claude", "hi"], { env: { SAY: SAID.claude[0] } }); ok("a run that fails for another reason gets the hint once", a.code === 1 && hints(a) === 1, a);
         a = await go(["--print", "-e", "claude", "hi"], { env: { TOOL: "ERROR: git@github.com: Permission denied (publickey)." } }); ok("Claude Code prints its answer alone: what its commands said is read from its session", /blocked your SSH keys/.test(a.err) && a.out.trim() === "all done", a);
         a = await go(["--print", "-e", "claude", "hi"], { env: { TOOL: "READ: git@github.com: Permission denied (publickey)." } }); ok("... and what it only read is not", !/blocked/.test(a.err), a);
-        a = await go(["--print", "-e", "claude", "hi"], { env: { TOOL: "PIPE" } }); ok("... and a pipe in its place doesn't hold Nexus up", a.code === 0 && a.out.trim() === "all done", a);
+        a = await go(["--print", "-e", "claude", "hi"], { env: { TOOL: "PIPE" } }); ok("... and the AI can't put a pipe in its place", a.code === 0 && a.out.trim() === "all done", a);
+        { const h = path.join(W, "pipe"), d = path.join(h, ".claude/projects/p"); fs.mkdirSync(d, { recursive: true }); cp.execFileSync("mkfifo", [path.join(d, "s.jsonl")]); ok("... one that is there doesn't hold Nexus up", S.claudeSaid("s", h, {}) === ""); }
         a = await go(["--sandbox", "-y", "-e", "claude", "hi"]); ok("--sandbox with a task but without --print", a.code === 0 && held(a.log[0]) && !a.wrote, a);
         a = await go(["--print", "--sandbox", "-e", "claude", "hi"], { env: { SAY: SAID.claude[0] } }); ok("a blocked prompt is an error in the sandbox too", a.code === 1 && /NOT-TODAY/.test(a.err), a);
         // the local model's own commands
@@ -114,7 +115,7 @@ const run = (args, dir, env) => new Promise((res) => cp.execFile(process.execPat
         const py = "import socket,ctypes\nl=ctypes.CDLL(None,use_errno=True)\ndef t(f):\n  try: f(); return 'open'\n  except OSError as e: return e.errno\na,b=socket.socketpair(); a.send(b'x')\nprint(t(lambda: socket.socket(socket.AF_UNIX)), t(lambda: socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)), b.recv(1).decode(), t(lambda: socket.socket(socket.AF_INET)), l.syscall(425,1,None), ctypes.get_errno())";
         const w = S.prepare("python3", ["-c", py], env, Object.assign({ cwd: repo, home: H }, S.demand(repo, H).opts)), r = cp.spawnSync(w.cmd, w.args, { cwd: repo, env: w.env, encoding: "utf8" });
         ok("Unix sockets and io_uring are closed; socket pairs and the network are not", r.stdout.trim() === "13 13 x open -1 38", r.stdout + r.stderr);
-        const rw = S.policy({ cwd: repo, home: H, writable: true, env: { CODEX_HOME: path.join(W, "cx"), XDG_DATA_HOME: path.join(W, "data"), CLAUDE_CONFIG_DIR: W } }).rw; ok("an engine's folder that the user keeps elsewhere is open to it, one with the home folder in it is not", rw.includes(path.join(W, "cx")) && rw.includes(path.join(W, "data", "opencode")) && !rw.includes(W), rw);
+        const own = E.start({ home: H, cwd: repo, cmd: "codex", env: { CODEX_HOME: path.join(W, "cx"), CLAUDE_CONFIG_DIR: W } }); own.end(); ok("an engine's folder that the user keeps elsewhere is treated the same", own.data.some((p) => p.startsWith(path.join(W, "cx", "sessions") + "/")) && !own.rw.concat(own.data).some((p) => [W, path.join(W, "cx"), path.join(W, "projects")].includes(p)) && [W, path.join(W, "cx")].every((p) => own.shut.includes(p)), own);
         ok("the screen's sandbox is as it was", !("unix" in S.policy({ cwd: repo, home: H, writable: true })));
       }
       door.close();
