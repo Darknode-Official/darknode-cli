@@ -89,6 +89,7 @@ const RepoFiles = require("./lib/nexus/repo-files"); // ... and the hooks, plugi
 const RepoGuard = require("./lib/nexus/repo-guard"); // starts an engine without an untrusted repo's own hooks, plugins and settings
 Web.cleanEnv(process.env); // started by an AI inside another Nexus: our own /open and link clicks must still work
 const Sandbox = require("./lib/nexus/sandbox"); // Landlock engine sandbox (lib/nexus/sandbox.js + landlock.py)
+const SandboxRun = require("./lib/nexus/sandbox-run"); // --print --sandbox: git, package caches and tokens for one run
 const Jail = require("./lib/nexus/jail"); // canonical path jail shared by every file tool (symlink/dot-dot safe) (lib/nexus/jail.js)
 const Redact = require("./lib/nexus/redact"); // central sink redaction + keyed placeholders (lib/nexus/redact.js)
 const NexusDocs = require("./lib/cli/nexus-docs"); // the Nexus reference the model reads on questions about Nexus itself
@@ -1509,6 +1510,9 @@ async function aiCoder(argv) {
   if (fence) { // it holds or nothing runs: a script that asked for it must not get an open run
     const no = parts[0] === "serve" || (!parts.length && !printMode) ? "--sandbox is for one task: nexus --print --sandbox \"task\"" + (parts.length ? "" : ". On the screen, use /sandbox always") : (fence = Sandbox.demand(cwd)).why && "--sandbox can't hold this run, so it didn't start: " + fence.why;
     if (no) { console.error("  " + red(no)); process.exitCode = 2; return; }
+    const run = fence.opts.run = SandboxRun.start({ cwd, write: nexusSettings.createStore().value.sandboxWrite, deny: Sandbox.HOME_DENY });
+    process.on("exit", () => { if (run.child) killGroup(run.child, "SIGKILL"); const back = run.end(); if (back.length) console.error("  " + yellow("the AI changed this repo's .git so that git would start a program, or push somewhere else. Nexus put back: " + require("./lib/nexus/local-port").clean(back.join(", "), 400))); });
+    for (const [sig, n] of [["SIGTERM", 143], ["SIGHUP", 129]]) process.on(sig, () => process.exit(n)); // so that the line above runs
   } else if (printMode && !isRepoTrusted(cwd)) { const pb = Sandbox.probe(); console.error("  " + yellow("this folder isn't trusted, and the AI can run any command here without asking. " + (pb.ok ? "--sandbox limits it." : "--sandbox would limit it, but not on this computer: " + pb.why))); }
   if (parts[0] === "serve") return nexusServe(parts.slice(1), { engine });
   const readStdin = () => new Promise((res) => { let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (d) => { b += d; }); process.stdin.on("end", () => res(b)); process.stdin.on("error", () => res(b)); });
@@ -1816,6 +1820,7 @@ async function browserLaunch(engine, cwd, skip, guard) {
 const claudeServerFlags = (web, servers) => { if (!Object.keys(servers).length) return []; const text = JSON.stringify({ mcpServers: servers }), f = web.file("claude-" + require("crypto").createHash("sha1").update(text).digest("hex").slice(0, 12) + ".json", text); return f ? ["--mcp-config", f] : []; }; // a server here replaces the user's own of the same name, for this run
 const browserHook = (web) => ({ hooks: { PreToolUse: [{ matcher: "Bash|Monitor|PowerShell|mcp__claude-in-chrome__.*", hooks: [{ type: "command", command: web.hook(), timeout: 600 }] }] } }); // openers called by full path never reach the PATH stand-ins
 // Delegate a whole task to an external agent binary (claude / opencode). Streams output; returns {ok, output}.
+const SBX_HOOK_TIP = "The sandbox stops your hooks too when they write outside the project. Open the folder they write to: /sandbox write <folder> in Nexus.";
 async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl, model, effort, extra) {
   const guard = guardLaunch(engine, cwd, extra && extra.sameAs);
   if (guard.refuse) return { ok: false, refused: true, output: heldNotice(engine, guard) };
@@ -1836,6 +1841,7 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     const sandbox = (extra && extra.sandbox) || Sandbox.screen(); let see = null;
     if (sandbox) { const w = Sandbox.prepare(cmd, args, spawnEnv, Object.assign({ cwd }, sandbox)); if (sandbox.required && !w.sandbox) return resolve({ ok: false, refused: true, output: "the sandbox can't hold this run: " + w.why }); cmd = w.cmd; args = w.args; spawnEnv = w.env; see = w.see; } // Landlock: no secrets, writes only where allowed
     const p = _cp.spawn(cmd, args, { cwd, env: spawnEnv, detached: process.platform !== "win32" }); // own process group so an interrupt kills the whole tree
+    if (sandbox && sandbox.run) sandbox.run.child = p;
     const to = idleWatchdog(() => killGroup(p, "SIGKILL"));
     let killed = false, err = "";
     if (ctl && ctl.kids) ctl.kids.push(() => { killed = true; killGroup(p, "SIGINT"); setTimeout(() => killGroup(p, "SIGKILL"), 1200); }); // ctrl+c kills this child and everything it spawned
@@ -1843,7 +1849,7 @@ async function runEngineTask(engine, prompt, cwd, autonomous, cont, onChunk, ctl
     p.stdout.setEncoding("utf8"); p.stderr.setEncoding("utf8"); // StringDecoder: a multi-byte char split across chunks isn't mangled into U+FFFD
     p.stdout.on("data", (s) => { to.touch(); out += s; if (out.length > 400000) out = out.slice(-400000); if (onChunk) onChunk(s); else if (!tuiActive) process.stdout.write(gray("    " + s.replace(/\n/g, "\n    "))); });
     p.stderr.on("data", (d) => { to.touch(); err += d; if (err.length > 20000) err = err.slice(-20000); }); // kept apart: stderr chatter ("Loaded cached credentials.") must not corrupt JSON stdout
-    p.on("close", (code) => { to.clear(); if (see) see(out + "\n" + err); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
+    p.on("close", (code) => { to.clear(); if (see) see(out + "\n" + err); const stop = code === 0 && !killed && PromptBlock.blocked(engine, m.label, out); if (stop) return resolve({ ok: false, blocked: true, streamed: true, output: stop + (see && /permission denied|EACCES/i.test(stop) ? "\n" + SBX_HOOK_TIP : "") }); resolve({ ok: code === 0 && !killed, interrupted: killed, streamed: !!out.trim(), output: guard.on && engine === "gemini" && code && /not running in a trusted directory/i.test(err) ? "Gemini CLI doesn't answer single prompts in a folder that isn't trusted. Review the files named above, then " + (tuiActive ? "run /trust." : "run /trust in Nexus here, or set DARKNODE_TRUST_REPO=1.") : out.trim() ? out : err.slice(-12000) }); });
     p.on("error", (e) => { to.clear(); resolve({ ok: false, output: "engine spawn error: " + e.message + " (is '" + engine + "' installed & logged in?)" }); });
   });
 }
@@ -2832,7 +2838,8 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
     const web = Web.host(); web.setMode(S.browser); // /browser: silent | ask | visible
     let pendingLink = null; // an address an AI's command wanted to open; the user opens it with "o"
     const acpBroken = {}; // engine -> why: its ACP handshake failed this session, so it stays on the classic path
-    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: mode === 2 ? [] : [cwd], started: onSandbox, blocked: onBlocked }); // extraWrite: sub-agents work in a copy that shares this project's .git
+    const sbxWrite = () => (S.sandboxWrite || []).map((p) => SandboxRun.writable(p, NHOME, Sandbox.HOME_DENY).path).filter(Boolean); // for the user's own hooks
+    const sbxOpts = () => (sandboxMode === "off" ? null : { setting: sandboxMode, plan: mode === 2, untrusted: !!_untrustedRepoConfig, home: NHOME, unix: false, extraWrite: sbxWrite().concat(mode === 2 ? [] : [cwd]), started: onSandbox, blocked: onBlocked }); // extraWrite: sub-agents work in a copy that shares this project's .git
     const sbxNoted = new Set();
     const sbxNote = (key, text) => { // once a session
       if (sbxNoted.has(key)) return; sbxNoted.add(key);
@@ -2984,7 +2991,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       ["/index", "index the repo for code search; /index <question> finds the code it is about"], ["/map", "show the repo map; /map <task> ranks it for a task; /map on|off"], ["/verify", "detect + run this project's tests/build"], ["/radar", "codebase complexity + hotspot map"], ["/review-fast", "fast rule-based review of changed code (no AI)"], ["/diffexplain", "explain the current git diff"], ["/testgen", "scaffold tests for a function/file"], ["/snippet", "save / use a prompt macro"], ["/snippets", "list saved prompt macros"],
       ["/plan", "make & run an editable task checklist"], ["/git", "branch, status & recent commits"], ["/blame", "who last changed a file's lines"],
       ["/cowork", "strong model codes, weak model does cheap work"], ["/cheap", "lossless savers + measured spend · /cheap status · /cheap off"], ["/tight", "surgical edits — change only what differs (lossless)"], ["/lean", "ask for minimal output (saves output tokens) · /lean on|off"], ["/style", "output style: concise·explanatory·review·tdd·secure·teacher"], ["/effort", "claude thinking level — interactive slider (or low|medium|high|xhigh|max|ultracode)"], ["/estimate", "rough token/cost of a prompt before sending"], ["/fallback", "auto-switch model on rate-limit"],
-      ["/guard", "preflight destructive commands (enforce|warn|off)"], ["/sandbox", "fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off"], ["/browser", "the AI's browser stays invisible · /browser silent|ask|visible · show · stop · log"], ["/acp", "ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off"], ["/permissions", "allow/deny tool rules — /allow /deny <rule>"], ["/impact", "same as /savings — cost-savings analysis"], ["/savings", "cross-session cost-savings analysis + 30d projection"], ["/cache", "serve exact-repeat read-only answers free (on/off/clear)"], ["/models", "list cloud & local models"], ["/api", "drive ANY model via an OpenAI-compatible API (OpenRouter, Groq, …)"], ["/recent", "recently changed files"], ["/keys", "keyboard shortcuts"], ["/docs", "Nexus docs: /docs <topic> or /docs <words> to search every command & key"], ["/gaps", "list TODO/FIXME markers · /gaps plan"], ["/dream", "consolidate the session into NEXUS.md memory"],
+      ["/guard", "preflight destructive commands (enforce|warn|off)"], ["/sandbox", "fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off · write <path>"], ["/browser", "the AI's browser stays invisible · /browser silent|ask|visible · show · stop · log"], ["/acp", "ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off"], ["/permissions", "allow/deny tool rules — /allow /deny <rule>"], ["/impact", "same as /savings — cost-savings analysis"], ["/savings", "cross-session cost-savings analysis + 30d projection"], ["/cache", "serve exact-repeat read-only answers free (on/off/clear)"], ["/models", "list cloud & local models"], ["/api", "drive ANY model via an OpenAI-compatible API (OpenRouter, Groq, …)"], ["/recent", "recently changed files"], ["/keys", "keyboard shortcuts"], ["/docs", "Nexus docs: /docs <topic> or /docs <words> to search every command & key"], ["/gaps", "list TODO/FIXME markers · /gaps plan"], ["/dream", "consolidate the session into NEXUS.md memory"],
       ["/tree", "show the project file tree"], ["/theme", "change the color theme"],
       ["/color", "set the accent color · /color <name|0-255|#hex> · /color reset"], ["/colors", "list accent colors"], ["/gradient", "set the logo gradient · /gradient <theme|reset>"], ["/mouse", "toggle mouse capture · /mouse off to select & copy text"],
       ["/ai-prompt", "AI rewrites & sharpens your prompt, then loads it to edit/send"],
@@ -3604,7 +3611,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
       "/effort": () => [["low", "fast, less thinking"], ["medium", "balanced"], ["high", "deep reasoning"], ["xhigh", "harder problems"], ["max", "maximum thinking"], ["ultracode", "max + multi-agent workflows"]],
       "/guard": () => [["enforce", "block destructive commands"], ["warn", "warn but allow"], ["off", "no safety checks"]],
       "/browser": () => [["silent", "the AI's browser is invisible; your real browser needs a yes (default)"], ["ask", "ask before any browser starts"], ["visible", "browsers open as configured"], ["show", "the page the AI is looking at"], ["stop", "close the AI's browser"], ["log", "sites it visited"]],
-      "/sandbox": () => [["auto", "plan mode + untrusted repos (default)"], ["always", "every engine turn"], ["off", "never sandbox"]],
+      "/sandbox": () => [["auto", "plan mode + untrusted repos (default)"], ["always", "every engine turn"], ["off", "never sandbox"], ["write", "open a folder for your own hooks"]],
       "/acp": () => [["auto", "use ACP where the engine speaks it (default)"], ["off", "classic one-shot runs"]],
       "/marketplace": () => [["list", "installed packages"], ["install", "install from a local directory"], ["remove", "uninstall a package"], ["init", "scaffold a publishable package"]],
       "/cron": () => [["list", "show scheduled jobs"], ["add", "schedule a new job"], ["remove", "delete a job"], ["enable", "enable a job"], ["disable", "pause a job"], ["run", "run a job now"]],
@@ -5929,6 +5936,13 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         else say((a ? "unknown option '" + a + "'. " : "") + "browser is " + cyan(web.mode) + ": " + what[web.mode] + "\n  " + (web.chip() || "no browser is in use")
           + "\n" + gray("  /browser silent|ask|visible · show = see its page · stop = close it · log = sites it visited\n  it has no logins: a site that needs a sign-in, or blocks invisible browsers, needs /browser visible or your own browser"));
       }
+      else if (cmd === "/sandbox" && arg === "write") { // folders the user's own hooks write to
+        const want = argstr.trim().slice(5).trim(), list = S.sandboxWrite || [], w = want ? SandboxRun.writable(want, NHOME, Sandbox.HOME_DENY) : {}, had = [w.path, want].find((x) => x && list.includes(x));
+        if (had || w.path) saveSetting("sandboxWrite", had ? list.filter((x) => x !== had) : list.concat(w.path));
+        const now = S.sandboxWrite || [];
+        transcript.push({ role: "system", text: (want && !had && w.why ? yellow("not opened: " + w.why) + "\n" : had ? "closed again: " + cyan(had) + "\n" : w.path ? "open in the sandbox now: " + cyan(w.path) + ". The AI can write there too.\n" : "")
+          + (now.length ? "  the sandbox can also write: " + now.join(", ") : gray("  the sandbox writes nothing outside the project but its own folders")) + "\n" + gray("  /sandbox write <path> opens a folder or file for your own hooks, and closes it again") });
+      }
       else if (cmd === "/sandbox") {
         const a = Sandbox.normMode(arg);
         if (a) { sandboxMode = a; saveSetting("sandbox", a); sbxNoted.clear(); }
@@ -5937,7 +5951,7 @@ function nexusTui(engine, cwd, nexusMd, autoResume, launch) {
         transcript.push({ role: "system", text: (a ? "sandbox set to " : "sandbox is ") + cyan(sandboxMode) + " — " + what + "\n"
           + (pb.ok ? "  " + green("available") + gray(" (Landlock ABI " + pb.abi + ")") : "  " + yellow("unavailable here: " + pb.why) + gray(" — engines run unsandboxed"))
           + "\n" + gray("  sandboxed engines can read the system but not ~/.ssh, cloud/CLI tokens, browser profiles or shell history,\n  and write only the project (not in plan mode), the temp dir and their own state. Network stays open.\n  " + (pb.noSockets ? "not blocked here: Docker, ssh-agent, gpg-agent, systemd, D-Bus (" + pb.noSockets + ")" : "they can't reach Docker, ssh-agent, gpg-agent, systemd or D-Bus, or open a browser"))
-          + (a ? "" : "\n" + gray("  usage: /sandbox auto|always|off")) });
+          + (a ? "" : "\n" + gray("  usage: /sandbox auto|always|off · /sandbox write <path> opens a folder for your own hooks")) });
       }
       else if (cmd === "/acp") {
         const a = /^(auto|on)$/i.test(arg) ? "auto" : /^off$/i.test(arg) ? "off" : "";
