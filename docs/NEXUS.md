@@ -521,6 +521,7 @@ Nexus classifies every `run_command` call:
 /sandbox auto        plan mode and repos you have not trusted (default)
 /sandbox always      every turn
 /sandbox off
+/sandbox write <path>    open a folder or file for your own hooks (again: closes it)
 ```
 
 This is for the screen. For a script, see `nexus --print --sandbox` below.
@@ -574,22 +575,46 @@ and when your home folder is inside the folder you run it in.
 
 Inside it, the AI and everything it starts:
 
-- write only the project, the temp folder, caches and the engines' own folders
+- write only the project, the temp folder and the engines' own folders
 - can't read `~/.ssh`, `~/.gnupg`, cloud and CLI tokens, browser profiles or shell history
+- don't get tokens for git hosts and clouds from your environment, such as `GH_TOKEN` or
+  `AWS_SECRET_ACCESS_KEY`. Keys for the model stay, also AWS or Google ones when Claude Code
+  or Gemini is set to use Bedrock or Vertex
 - can't use Unix sockets, so no `ssh-agent`, Docker, `systemctl --user`, D-Bus or tmux
 
-What stops working: `gh`, pushing over SSH, signing with GPG, Docker, a browser, a local
-database reached by its socket, `tsx` and `pm2`, commits from a subfolder or a git
-worktree, installing for your whole account (`cargo`, `pnpm`, `pip --user`), and your own
-hooks if they write somewhere else.
+**Commits** work, also from a subfolder and from a git worktree. Pushing needs a login, so do
+it yourself afterwards.
+
+**Git settings are only partly protected.** If the AI changed the repo's own `.git/config` or a
+git hook so that git would start a program, Nexus tries to put the old one back after the run
+and says so. This isn't complete yet: some changes, including where git pushes to, are not
+noticed. After a run in a repo you don't trust, look at its git settings and hooks before you
+use git there.
+
+**Package caches.** Each run has its own, which is deleted at the end. A shared cache would
+carry code into your other projects. Packages are downloaded again in every run.
+
+**Your own hooks** are held too. If one writes outside the project, open that folder:
+`/sandbox write ~/hook-logs`. It is saved, and the AI can write there as well. Your home
+folder, `~/.nexus` and folders with keys can't be opened.
+
+What stops working:
+
+- pushing, `gh`, signing with GPG, Docker, a browser, a local database reached by its socket
+- `tsx` (use `node --import tsx`), `pm2` and Python's `multiprocessing.Manager`
+- Yarn 1 when you have a `~/.npmrc`, and private packages that need its token
+- installing for your whole account (`npm -g`, `cargo install`, `go install`, `pip --user`)
+- MCP servers that take a token such as `GITHUB_TOKEN` from your environment
 
 What it doesn't stop:
 
 - the network, including programs that listen on this computer
-- reading your other files, and tokens in environment variables
-- changes to the engines' own folders (`~/.claude`, `~/.codex` and so on), the caches and the
-  temp folder. A setting or a package changed there also counts in later runs without the sandbox
-- changes to the project. A script or git hook it writes there runs outside the sandbox when you run it
+- reading your other files, and other secrets in environment variables
+- changes to the engines' own folders (`~/.claude`, `~/.codex` and so on) and the temp folder.
+  A setting changed there also counts in later runs without the sandbox
+- changes to the project. A script it writes there runs outside the sandbox when you run it
+- every change to git's settings (see above)
+- a program the AI starts in a way that outlives the run. It stays in the sandbox
 
 If one of your own hooks blocks the prompt, `nexus --print` exits with 1 and says so on
 stderr, with the hook's reason. Claude Code, Codex and Gemini exit with 0 by themselves.

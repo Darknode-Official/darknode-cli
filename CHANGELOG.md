@@ -6,6 +6,13 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- `nexus --print --sandbox`: the AI can commit from a subfolder and from a git worktree.
+  Some changes to git settings and hooks are put back after the run. That isn't complete yet.
+- Each of those runs has its own package caches, deleted at the end, so nothing in them
+  reaches your other projects. `cargo` and `go` can now fetch new packages inside.
+- They no longer get tokens for git hosts and clouds from your environment.
+- `/sandbox write <path>` opens a folder in the sandbox for your own hooks, on screen and
+  with `--print`. When a hook is stopped for that reason, Nexus says so.
 - `/sandbox` on screen now also closes Unix sockets and `io_uring`, in plan mode, in
   repos you haven't trusted and with `/sandbox always`. Before, an AI in the sandbox could
   still use `ssh-agent`, Docker, `gpg-agent`, systemd and D-Bus. Nexus says once what was

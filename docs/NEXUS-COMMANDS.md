@@ -168,7 +168,7 @@ From a shell (Linux and macOS): nexus bg starts a session in the background, nex
 - `/estimate` — rough token/cost of a prompt before sending (opens in the side panel)
 - `/fallback` — auto-switch model on rate-limit
 - `/guard` — preflight destructive commands (enforce|warn|off)
-- `/sandbox` — fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off
+- `/sandbox` — fence engines in (Landlock): no secrets, writes only the project · /sandbox auto|always|off · write <path>
 - `/browser` — the AI's browser stays invisible · /browser silent|ask|visible · show · stop · log
 - `/acp` — ACP engines (opencode, gemini): live tool cards, they ask before acting · /acp auto|off
 - `/permissions` — allow/deny tool rules — /allow /deny <rule>
