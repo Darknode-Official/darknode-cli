@@ -6,6 +6,8 @@ All notable changes to Darknode / Nexus. Format loosely follows
 ## [Unreleased] — since 2.46.3
 
 ### 2026-12-31
+- The screen no longer draws a scrollbar down the right edge, so it isn't copied along with
+  the text you select.
 - `nexus --print --sandbox`: the AI can commit from a subfolder and from a git worktree.
   Some changes to git settings and hooks are put back after the run. That isn't complete yet.
 - Each of those runs has its own package caches, deleted at the end, so nothing in them
